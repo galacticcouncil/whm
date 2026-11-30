@@ -25,9 +25,10 @@ maxRelayFee` and twice the ceiling, so a larger ceiling raises the smallest tran
 
 The intent-v2 relayer (`agents/relayer/src/apps/intent-v2`) measures the real cost of
 `processOrder` and claims that, never more than the ceiling (`FeeExceedsCeiling`). When the real cost
-is above the ceiling it retries with backoff — 2, 4, … 64 min, then 70 min a time, `RETRIES = 12`,
-about 8 hours. After the last attempt the job fails without an alert, and the order's ETH waits in the
-forwarder until someone processes it by hand.
+is above the ceiling it retries with backoff — 2, 4, … 64 min, then 70 min a time, `RETRIES = 26`,
+about 24 hours: the order's price window. It alerts the intents channel once an order has waited an
+hour (gas above its ceiling, or `processOrder` reverting), and with `@here` after the last attempt:
+the job then fails and the order's ETH waits in the forwarder until someone processes it by hand.
 
 The forwarder gives authorized relayers `exclusiveWindow` from the VAA's time (an hour at deploy,
 owner-set up to a day). After it anyone may process the order and claim the **whole** ceiling. So the
@@ -75,13 +76,15 @@ A sustained multi-day rise of 5× did not happen; what did happen is a ceiling p
 tranche in each window of the TWAP is stuck if every window's lowest base fee during the relayer's
 retries is above the ceiling. Share stuck, by TWAP length:
 
-| Ceiling                   | Retries 8 h (now): 1d / 3d / 7d / 14d | Retries 36 h: 1d / 3d / 7d / 14d | Worst TWAP |
-| ------------------------- | ------------------------------------- | -------------------------------- | ---------- |
-| spot × 1.2 (now)          | 2.79% / 5.97% / 8.15% / 9.89%         | 0.50% / 2.10% / 3.45% / 4.82%    | 93%        |
-| spot × 2                  | 0.65% / 1.74% / 2.83% / 3.83%         | 0.04% / 0.32% / 0.84% / 1.41%    | 81–83%     |
-| spot × 3                  | 0.18% / 0.65% / 1.23% / 1.73%         | 0.01% / 0.13% / 0.30% / 0.51%    | 76–77%     |
-| 7-day high × 1.2          | 0.01% / 0.06% / 0.13% / 0.20%         | 0 / 0 / 0 / 0                    | 0–14%      |
-| 30-day high × 1.2         | 0 / 0 / 0.02% / 0.03%                 | 0 / 0 / 0 / 0                    | 0–6%       |
+| Ceiling           | Retries 8 h: 1d / 3d / 7d / 14d | Retries 24 h (now): 1d / 3d / 7d / 14d | Worst TWAP, 8 h / 24 h |
+| ----------------- | ------------------------------- | -------------------------------------- | ---------------------- |
+| spot × 1.2 (now)  | 2.79% / 5.97% / 8.15% / 9.89%   | 0.80% / 2.67% / 4.25% / 5.74%          | 93% / 93%              |
+| spot × 2          | 0.65% / 1.74% / 2.83% / 3.83%   | 0.09% / 0.51% / 1.14% / 1.81%          | 83% / 81%              |
+| spot × 3          | 0.18% / 0.65% / 1.23% / 1.73%   | 0.01% / 0.20% / 0.46% / 0.72%          | 77% / 76%              |
+| 7-day high × 1.2  | 0.01% / 0.06% / 0.13% / 0.20%   | 0 / 0 / 0 / ≤0.001%                    | 14% / 2%               |
+| 30-day high × 1.2 | 0 / 0 / 0.02% / 0.03%           | 0 / 0 / 0 / 0                          | 6% / 0                 |
+
+Retrying 36 h instead of 24 changes nothing at a trailing-high ceiling (all 0) and little at spot.
 
 "Worst TWAP" is the largest share of one TWAP's tranches stuck. Under the current ceiling the worst
 ones start in a quiet hour: 88% of a 1-day TWAP from 4 Sep 2024, 91% of a 3-day from 6 Dec 2025, 92%
@@ -101,10 +104,7 @@ one window (~3.4 h).
 
 1. **Quoter:** price the ceiling at `max(spot, 7-day high) × 1.2`, from gas prices the quoter samples
    itself, plus a floor in gwei so a quiet week cannot price it near zero.
-2. **Relayer:** retry about 36 h instead of 8 (about 30 attempts at 70 min), and alert on Discord when
-   an order is still above its ceiling after the last attempt — the order, its ceiling and the
-   current cost — so it can be processed by hand.
-3. **Exclusive window:** a longer window keeps a trailing-high ceiling from being claimed whole by an
+2. **Exclusive window:** a longer window keeps a trailing-high ceiling from being claimed whole by an
    outside relayer while ours waits for a dip. Owner-set, at most a day.
 
-Together, 1 and 2 would have left no tranche stuck since Dencun.
+With 1 and the relayer's 24 h of retries, no tranche would have been stuck since Dencun.

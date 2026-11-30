@@ -22,13 +22,14 @@ export const FROM_SEQUENCE = { [WORMHOLE.hydration]: fromSeq("hydration") };
 /**
  * Retry an order that is not deliverable yet or not payable yet — rate-limit queued, gas above the
  * order's maxRelayFee. Backoff is min(2^attempt * base, max): 2, 4, … 64 min, then 70 min a time,
- * about eight hours in all.
+ * about 24 hours in all — the order's price window, and long enough to wait out Ethereum's gas
+ * spikes since Dencun (docs/intents-v2/relayer.md).
  *
  * No age cap, unlike v1: the ETH has to reach the order's NEAR account even after its price has
  * expired, since that is where the next order buys it or the refund returns it from. Undelivered, it
- * sits on Ethereum until someone processes it by hand.
+ * sits on Ethereum until someone processes it by hand — the last attempt alerts for that.
  */
-export const RETRIES = 12;
+export const RETRIES = 26;
 export const RETRY_BASE_MS = 60_000;
 export const RETRY_MAX_MS = 70 * 60_000;
 
