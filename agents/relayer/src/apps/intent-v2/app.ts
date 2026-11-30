@@ -2,9 +2,11 @@ import { createPublicClient, createWalletClient, http, pad } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { mainnet } from "viem/chains";
 
+import { createAlerter, notifyDiscord } from "@whm/common/discord";
+
 import { boot } from "../../boot";
 import { WORMHOLE } from "../../chains";
-import { alerts, engineConfig, privateKey } from "../../config";
+import { alerts as alertConfig, engineConfig, privateKey } from "../../config";
 import { createApp } from "../../engine/app";
 import { onEmitter } from "../../engine/emitter";
 import {
@@ -21,8 +23,20 @@ import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
 
 import { forwarderAbi } from "./abi";
-import { APP_NAME, FROM_SEQUENCE, RETRIES, RETRY_BASE_MS, RETRY_MAX_MS, RPC_ETHEREUM } from "./config";
+import { alerts } from "./alerts";
+import {
+  ALERT_AFTER_MS,
+  ALERT_REPEAT_MS,
+  APP_NAME,
+  FROM_SEQUENCE,
+  RETRIES,
+  RETRY_BASE_MS,
+  RETRY_MAX_MS,
+  RPC_ETHEREUM,
+} from "./config";
 import { forwardOf } from "./forward";
+import { giveUpAlert } from "./middleware";
+import { orderView, vaaId } from "./utils";
 import { route } from "./routes";
 
 /**
@@ -47,7 +61,7 @@ async function start(): Promise<void> {
   const forwarderKey = pad(forwarder, { size: 32 }).slice(2).toLowerCase();
 
   // A forwarder pinning another dispatcher rejects every order this would pick out — refuse to run.
-  const [pinned, authorized, allowlist] = await Promise.all([
+  const [pinned, authorized, allowlist, exclusiveWindow] = await Promise.all([
     eth.readContract({ address: forwarder, abi: forwarderAbi, functionName: "dispatcher" }),
     eth.readContract({
       address: forwarder,
@@ -56,12 +70,21 @@ async function start(): Promise<void> {
       args: [account.address],
     }),
     eth.readContract({ address: forwarder, abi: forwarderAbi, functionName: "authorizedRelayerCount" }),
+    eth.readContract({ address: forwarder, abi: forwarderAbi, functionName: "exclusiveWindow" }),
   ]);
+  const windowS = Number(exclusiveWindow);
   if (pinned.slice(2).toLowerCase() !== dispatcherKey) {
     throw new Error(`forwarder ${forwarder} pins dispatcher ${pinned}, routes.ts names ${dispatcher}`);
   }
 
-  const queue = createQueue({ publicClient: eth, account, ...alerts() });
+  const { discordWebhook } = alertConfig();
+  const alerter = createAlerter({ webhook: discordWebhook, repeatMs: ALERT_REPEAT_MS, log: logger });
+  const queue = createQueue({
+    publicClient: eth,
+    account,
+    ...alertConfig(),
+    post: (summary, level) => notifyDiscord(discordWebhook, alerts.gas(summary, level), logger),
+  });
 
   const nonce = await queue.init();
   logger.info(`  account:     ${account.address} (nonce ${nonce})`);
@@ -71,6 +94,7 @@ async function start(): Promise<void> {
   if (allowlist > 0n && !authorized) {
     // Not fatal — orders still go through once their exclusive window lapses — but they lose it.
     logger.warn(`  ${account.address} is not an authorized relayer: every order waits out the window`);
+    alerter.alert("not-authorized", "warn", alerts.notAuthorized(account.address));
   }
 
   /**
@@ -151,13 +175,17 @@ async function start(): Promise<void> {
 
     const sequence = settlementSequence(vaa.payload);
     const log = ctx.logger!.child({ order: sequence.toString() });
+    const key = `order:${sequence}`;
 
     // The dispatcher always writes one, so this is a dispatcher we do not understand — worth seeing.
     const order = forwardOf(transferPayload(vaa.payload));
     if (!order) {
       log.error(`Order ${sequence} carries no forwarding instruction`);
+      alerter.alert(key, "no-forward", alerts.noForward(sequence, vaaId(vaa)));
       return next();
     }
+    // Waiting is normal for a while — a gas spike, the rate limit — and alerted once it is not.
+    const late = Date.now() - vaa.timestamp * 1000 >= ALERT_AFTER_MS;
 
     let fee: bigint;
     try {
@@ -166,9 +194,14 @@ async function start(): Promise<void> {
       const name = revertName(e);
       if (isDone(name)) {
         log.info(`Order ${sequence} already forwarded`);
+        alerter.clear(key);
         return next();
       }
       log.warn(`Order ${sequence} not deliverable yet (${name ?? "no revert data"}); retrying`);
+      if (late) {
+        const revert = name ?? "no revert data";
+        alerter.alert(key, "not-deliverable", alerts.notDeliverable(orderView(vaa, order), revert, Date.now(), windowS));
+      }
       throw e;
     }
 
@@ -177,6 +210,7 @@ async function start(): Promise<void> {
         `Order ${sequence} unprofitable (attempt ${attempt}/${RETRIES}): ` +
         `fee ${fee} > ceiling ${order.maxRelayFee}; retrying with backoff`;
       log.warn(reason);
+      if (late) alerter.alert(key, "above-ceiling", alerts.aboveCeiling(orderView(vaa, order), fee, Date.now(), windowS));
       throw new Error(reason);
     }
 
@@ -190,6 +224,7 @@ async function start(): Promise<void> {
       logger: log,
       submit: (n) => forward(vaa.bytes, fee, n),
     });
+    alerter.clear(key);
     return next();
   }
 
@@ -201,6 +236,7 @@ async function start(): Promise<void> {
   });
 
   onEmitter(app, WORMHOLE.hydration, transceiver, handle as never);
+  app.use(giveUpAlert(alerter, windowS) as never);
 
   await app.listen();
 }

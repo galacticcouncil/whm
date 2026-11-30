@@ -1,3 +1,28 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+/** The workspace's shared code: source only, never published, so it is bundled — see `multiEntry`. */
+const COMMON = new URL("../../common/", import.meta.url);
+const { exports: COMMON_EXPORTS } = JSON.parse(
+  readFileSync(new URL("package.json", COMMON), "utf8"),
+);
+
+/**
+ * Resolves `@whm/common/*` to its source through the package's own `exports`, ahead of
+ * `packages: "external"`, so it is the one package bundled.
+ */
+const bundleCommon = {
+  name: "bundle-whm-common",
+  setup(build) {
+    build.onResolve({ filter: /^@whm\/common(\/.*)?$/ }, ({ path }) => {
+      const target = COMMON_EXPORTS[`.${path.slice("@whm/common".length)}`];
+      if (!target)
+        return { errors: [{ text: `@whm/common does not export ${path}` }] };
+      return { path: fileURLToPath(new URL(target, COMMON)) };
+    });
+  },
+};
+
 /**
  * One entry point per app, one container per entry point. Output is `dist/<app>/app.js`, so a swarm
  * service runs `node <app>/app.js` and nothing is selected at runtime.
@@ -36,9 +61,11 @@ export function multiEntry(config) {
      * have circular CJS requires and re-exported TS enums that esbuild cannot flatten correctly: the
      * bundle builds fine and then dies at load with `Cannot read properties of undefined (reading
      * 'Mainnet')` inside @injectivelabs/networks. Leaving packages external sidesteps the whole
-     * class of problem — the Dockerfile installs them instead.
+     * class of problem — the Dockerfile installs them instead. `@whm/common` is the exception: it
+     * is not on npm, so `bundleCommon` bundles it.
      */
     packages: "external",
+    plugins: [bundleCommon],
     minify: false,
     sourcemap: true,
   };

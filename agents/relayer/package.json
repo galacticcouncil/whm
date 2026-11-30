@@ -15,6 +15,7 @@
     "build": "node ./esbuild.dist.mjs",
     "clean": "rm -rf dist/",
     "dev": "node ./esbuild.dev.mjs",
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
     "verify:hydration-fees": "tsx scripts/verify-hydration-fees.ts",
     "verify:base-clients": "tsx scripts/verify-base-clients.ts",
     "verify:psm-app": "tsx scripts/verify-psm-app.ts",

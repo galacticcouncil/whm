@@ -31,3 +31,9 @@ export const FROM_SEQUENCE = { [WORMHOLE.hydration]: fromSeq("hydration") };
 export const RETRIES = 12;
 export const RETRY_BASE_MS = 60_000;
 export const RETRY_MAX_MS = 70 * 60_000;
+
+/** An order still unforwarded this long after its VAA is alerted — gas above its ceiling, or a revert. */
+export const ALERT_AFTER_MS = 60 * 60_000;
+
+/** An alert still standing is posted again at most this often. */
+export const ALERT_REPEAT_MS = 6 * 3_600_000;
