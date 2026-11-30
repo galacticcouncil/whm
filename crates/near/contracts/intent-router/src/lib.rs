@@ -891,6 +891,12 @@ impl IntentRouter {
         );
         require!(floor::meets_rate(q.amount_in, q.min_amount_out, order.out_per_in, t.max_slippage_bps), "BelowFloor");
         require!(floor::meets_hard_floor(q.amount_in, q.min_amount_out, t.min_out_per_in), "BelowHardFloor");
+        
+        // Every swap reaches the route's minimum, so what a delivery leaves in `A` — later orders'
+        // output — can always be withdrawn; an order too small for it refunds as ETH.
+        if let Some(route) = self.utxo_route(&t) {
+            require!(q.min_amount_out >= route.min_amount.0, "BelowRouteMinimum");
+        }
 
         // Short, so a signed transfer cannot land after its quote; never past the order's price.
         let deadline = now_ms.saturating_add(p.transfer_validity * 1_000).min(order_expiry);

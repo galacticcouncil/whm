@@ -5,8 +5,10 @@ on the way.
 
 A payout is the terms', not one order's: every tranche's swap credits `A`, and `deliver` sends `A`'s
 whole destination balance — before the deadline once it reaches `minDelivery`, after it (or a close's
-countdown) any balance from the route's minimum. A refund is ETH only and goes through POA to
-`refundTo` on Ethereum — POA's one role here.
+countdown) any balance from the route's minimum. The router swaps an order only if its guaranteed
+output reaches the route's minimum, so what a delivery leaves behind is always one or more whole
+orders' output and can be withdrawn too; an order too small for the route is refunded as ETH. A
+refund is ETH only and goes through POA to `refundTo` on Ethereum — POA's one role here.
 
 ## What can be paid out
 

@@ -260,6 +260,7 @@ swap(terms, orderVaa, quote)                               anyone, 1 yocto
   fill  = min(A's ETH, maxFillMultiplier × order.amount); amountIn within 1% below it
   A's ETH ≥ order.amount × (1 − max_order_shortfall_bps)  the order's own ETH has landed
   minAmountOut ≥ amountIn × outPerIn × (1 − maxSlippageBps), and ≥ the hard floor
+  minAmountOut ≥ the UTXO route's minimum                  what a delivery leaves can always withdraw
   → sign: transfer amountIn ETH from A to the quote's deposit account
 
 deliver(terms)   A's destination balance → recipient: from minDelivery before the deadline, any after

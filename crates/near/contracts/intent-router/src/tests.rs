@@ -224,7 +224,19 @@ fn swap_refusals() {
     });
     // Cap 2 × 0.0004 ETH = 0.0008 ETH, below the quote's 0.001.
     refused("WrongFillAmount", |_, _, vaa, _, now| *vaa = order_vaa(&terms_bytes(&sample()), *now, 60, 4 * 10u128.pow(14), 180_000_000));
+    // The quote's 189133 is one under the route's minimum.
+    refused("BelowRouteMinimum", |c, _, _, _, _| {
+        set_ctx(accounts(0).as_str(), 1, ISSUED_0);
+        c.set_utxo_route(ZEC.into(), Some(UtxoRoute { min_amount: U128(189_134), ..zec_route() }));
+    });
+}
 
+/// A swap's guaranteed output must reach the route's minimum — at it exactly is enough.
+#[test]
+fn swap_reaches_the_route_minimum() {
+    let mut c = contract();
+    c.set_utxo_route(ZEC.into(), Some(UtxoRoute { min_amount: U128(189_133), ..zec_route() }));
+    assert_eq!(poc_swap(&c, &sample()).info.min_amount_out, Some(U128(189_133)));
 }
 
 #[test]
