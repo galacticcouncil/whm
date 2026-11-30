@@ -54,4 +54,8 @@ test("why a swap waits", async () => {
     "Price under the floor — 1Click quotes at least 148210, the router needs 152603",
   );
   assert.equal(waiting.quoteFailing("HTTP 503"), "1Click quote failing — HTTP 503");
+  assert.equal(
+    waiting.route({ ok: false, reason: "route", minOut: 60_000n, routeMin: 100_000n }),
+    "Order too small for the route — 1Click quotes at least 60000, the route withdraws from 100000; a later order can sweep its ETH, else it refunds at the deadline",
+  );
 });

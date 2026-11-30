@@ -36,35 +36,39 @@ export function meetsHardFloor(amountIn: bigint, minOut: bigint, minOutPerIn: bi
 export type QuoteCheck =
   | { ok: true }
   | { ok: false; reason: "signature" }
-  | { ok: false; reason: "floor"; minOut: bigint; needRate: bigint; needFloor: bigint };
+  | { ok: false; reason: "floor"; minOut: bigint; needRate: bigint; needFloor: bigint }
+  | { ok: false; reason: "route"; minOut: bigint; routeMin: bigint };
 
 /**
- * Check a quote the way the router's `swap` will: signed by one of its `quote_keys`, and paying at
- * least the order's price less slippage and the terms' hard floor.
+ * Check a quote the way the router's `swap` will: signed by one of its `quote_keys`, paying at least
+ * the order's price less slippage and the terms' hard floor, and at least the UTXO route's minimum.
  *
  * @param q 1Click's quote.
  * @param order The order's price, and the terms' slippage and floor.
  * @param quoteKeys The router's `quote_keys`.
+ * @param routeMin The terms' UTXO route `min_amount`; 0 where they have none.
  * @returns `ok`, or what the router would refuse.
  */
 export function checkQuote(
   q: QuoteResponse,
   order: { outPerIn: bigint; maxSlippageBps: bigint; minOutPerIn: bigint },
   quoteKeys: string[],
+  routeMin = 0n,
 ): QuoteCheck {
   const signed = quoteKeys.some((key) => verifyQuoteSignature(q as unknown as OneClickQuoteResponse, key));
   if (!signed) return { ok: false, reason: "signature" };
   const amountIn = BigInt(q.quote.amountIn);
   const minOut = BigInt(q.quote.minAmountOut);
-  if (meetsRate(amountIn, minOut, order.outPerIn, order.maxSlippageBps) && meetsHardFloor(amountIn, minOut, order.minOutPerIn)) {
-    return { ok: true };
+  if (!meetsRate(amountIn, minOut, order.outPerIn, order.maxSlippageBps) || !meetsHardFloor(amountIn, minOut, order.minOutPerIn)) {
+    const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b;
+    return {
+      ok: false,
+      reason: "floor",
+      minOut,
+      needRate: ceil(amountIn * order.outPerIn * (BPS - order.maxSlippageBps), WEI * BPS),
+      needFloor: ceil(amountIn * order.minOutPerIn, WEI),
+    };
   }
-  const ceil = (a: bigint, b: bigint) => (a + b - 1n) / b;
-  return {
-    ok: false,
-    reason: "floor",
-    minOut,
-    needRate: ceil(amountIn * order.outPerIn * (BPS - order.maxSlippageBps), WEI * BPS),
-    needFloor: ceil(amountIn * order.minOutPerIn, WEI),
-  };
+  if (minOut < routeMin) return { ok: false, reason: "route", minOut, routeMin };
+  return { ok: true };
 }

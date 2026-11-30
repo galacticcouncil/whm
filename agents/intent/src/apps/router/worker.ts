@@ -259,7 +259,8 @@ export class Worker {
    */
   private swappable(path: string, q: QuoteResponse, order: OrderRow, t: Terms): boolean {
     const price = { outPerIn: BigInt(order.out_per_in), maxSlippageBps: t.maxSlippageBps, minOutPerIn: t.minOutPerIn };
-    const check = checkQuote(q, price, this.rc.quote_keys);
+    const route = routeFor(t, this.routes);
+    const check = checkQuote(q, price, this.rc.quote_keys, route ? BigInt(route.min_amount) : 0n);
     if (check.ok) {
       this.alerter.clear("quote-key");
       this.blocked.delete(path);
@@ -268,10 +269,12 @@ export class Worker {
     if (check.reason === "signature") {
       this.blocked.set(path, waiting.quoteKey);
       this.alerter.alert("quote-key", "rejected", alerts.quoteKey(this.rc.quote_keys));
-    } else {
-      this.blocked.set(path, waiting.floor(check));
-      log.info(`[${path}] order ${order.seq}: ${waiting.floor(check)} — waiting`);
+      return false;
     }
+    this.alerter.clear("quote-key");
+    const why = check.reason === "floor" ? waiting.floor(check) : waiting.route(check);
+    this.blocked.set(path, why);
+    log.info(`[${path}] order ${order.seq}: ${why} — waiting`);
     return false;
   }
 

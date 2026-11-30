@@ -49,6 +49,13 @@ test("a quote under the order's price or the hard floor says what it needed", ()
   assert.deepEqual(underFloor, { ok: false, reason: "floor", minOut: 223_552n, needRate: 0n, needFloor: 223_553n });
 });
 
+test("a quote under the UTXO route's minimum is refused; at it, taken", () => {
+  const order = { outPerIn: 230_000_000n, maxSlippageBps: 300n, minOutPerIn: 184_000_000n };
+  assert.deepEqual(checkQuote(quote, order, [KEY], 223_553n), { ok: false, reason: "route", minOut: 223_552n, routeMin: 223_553n });
+  assert.deepEqual(checkQuote(quote, order, [KEY], 223_552n), { ok: true });
+  assert.deepEqual(checkQuote(quote, order, [KEY], 0n), { ok: true });
+});
+
 test("a tampered quote no longer verifies", () => {
   const tampered = { ...quote, quote: { ...quote.quote, minAmountOut: "999999999" } } as QuoteResponse;
   const order = { outPerIn: 0n, maxSlippageBps: 0n, minOutPerIn: 0n };

@@ -28,6 +28,12 @@ export const waiting = {
    */
   floor: (c: Extract<QuoteCheck, { reason: "floor" }>): string =>
     `Price under the floor — 1Click quotes at least ${c.minOut}, the router needs ${c.needRate > c.needFloor ? c.needRate : c.needFloor}`,
+  /**
+   * @param c The quote's least output, and the route's minimum.
+   * @returns The reason.
+   */
+  route: (c: Extract<QuoteCheck, { reason: "route" }>): string =>
+    `Order too small for the route — 1Click quotes at least ${c.minOut}, the route withdraws from ${c.routeMin}; a later order can sweep its ETH, else it refunds at the deadline`,
 };
 
 /** Every alert the router bot posts, worded in one place; the worker and app only decide when. */
