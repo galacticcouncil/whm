@@ -67,6 +67,7 @@ import {
 } from "viem";
 import { privateKeyToAccount, sign } from "viem/accounts";
 import { AccountId } from "polkadot-api";
+import { forgeArtifact } from "@whm/common/evm/artifacts";
 
 import { configs } from "../lib/configs";
 import { spawnForks, teardownForks, type Network } from "../lib/network";
@@ -420,7 +421,7 @@ async function main(): Promise<void> {
       const impl = await client.deploy(artifact("BasejumpReceiver").bytecode.object);
       const init = encodeFunctionData({ abi: RECEIVER_ABI, functionName: "initialize", args: [MESSAGE_CORE] });
       const proxyCode = concatHex([
-        artifact("ERC1967Proxy").bytecode.object,
+        forgeArtifact("ERC1967Proxy").bytecode.object as Hex,
         encodeAbiParameters([{ type: "address" }, { type: "bytes" }], [impl.address, init]),
       ]);
       const proxy = await client.deploy(proxyCode);
@@ -547,7 +548,7 @@ async function main(): Promise<void> {
     console.log(`     call     : ${propose.toHex()}`);
     if (!RECEIVER_OVERRIDE) {
       console.log(`\n   NOTE: receiver ${receiver} exists on THIS FORK only. For mainnet, run`);
-      console.log(`   pnpm migrate:basejump-base, re-run this probe with --receiver <005-deploy-receiver proxyAddress>,`);
+      console.log(`   pnpm migrate:basejump-base prod, re-run this probe with --receiver <005-deploy-receiver proxyAddress>,`);
       console.log(`   and submit that output.`);
     }
 

@@ -29,7 +29,7 @@ The Base emitter is deployed **disarmed** (`landing` unset): until the Base TC S
 last step, `bridgeViaWormhole` reverts `LandingNotSet` before any token is pulled. So there is never
 a moment when users can send EURC on Base while the Hydration end cannot pay them.
 
-1. **Run the migration from the PR branch, before merge**: `pnpm migrate:basejump-base`
+1. **Run the migration from the PR branch, before merge**: `pnpm migrate:basejump-base prod`
    (`PK` Base deployer, `PK_HYDRATION` Hydration deployer with an `EVMAccounts.ContractDeployer`
    slot). Steps 001-009 deploy both ends, leave the emitter disarmed (002 checks it) and hand them
    to the Base TC Safe and the emergency admin. Steps 010 and 011 send nothing: 010 checks the
