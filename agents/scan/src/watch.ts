@@ -290,15 +290,16 @@ const UTXO_ZEC: Watch[] = [
 /**
  * The HOLLAR PSM: each corridor's vault on its EVM chain and its facilitator on Hydration. Both name
  * who sent and who is paid in their own events, so neither needs the Wormhole core or a sender
- * lookup.
+ * lookup — but neither names the message a delivery carried, so that is read off the transaction.
  */
 const PSMS: Watch[] = (Object.keys(PSM) as (keyof typeof PSM)[]).flatMap((chain) => [
-  { chain, role: "psm-vault", from: FROM[chain].psm, at: [PSM[chain].vault] },
+  { chain, role: "psm-vault", from: FROM[chain].psm, at: [PSM[chain].vault], vaa: true },
   {
     chain: "hydration",
     role: "psm-facilitator",
     from: FROM.hydration.psm,
     at: [PSM[chain].facilitator],
+    vaa: true,
   },
 ]);
 

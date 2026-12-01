@@ -23,7 +23,7 @@ export const CreditUnpayableEvt = parseAbiItem(
   "event CreditUnpayable(uint256 indexed index, address indexed recipient, uint256 amount)",
 );
 
-/** The head given up for its HOLLAR back, re-minted on Hydration. */
+/** The head given up: its gross sent back, to be minted on Hydration. */
 export const RedemptionCancelledEvt = parseAbiItem(
   "event RedemptionCancelled(uint256 indexed index, address indexed recipient, uint256 gross, bytes32 hydrationRecipient, uint64 sequence)",
 );

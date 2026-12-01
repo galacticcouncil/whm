@@ -65,42 +65,18 @@ const SIGN = `
      ORDER BY (s.signed->>'blockTimestamp')::bigint DESC LIMIT 1
   ) s ON TRUE`;
 
+/** A PSM message the vault published, minted on Hydration; the rest are the facilitator's. */
+const PSM_MINT = `p.kind = 'deposit'`;
+
 /**
- * A PSM transfer's status, read off its refs — the two directions share a table and a `state`, so
- * neither says by itself what happened. A cancelled mint failed even once its USDC is back; a
- * redemption sent back failed even once its HOLLAR is; a credit not paid yet is still on its way.
+ * A PSM transfer's status, off its state — a row is one message, and takes one way out. One
+ * cancelled or returned failed; a queued mint, an unpayable credit and a disputed one are held.
  */
 const PSM_STATUS = `
-  CASE WHEN p.direction = 'deposit' THEN
-         CASE WHEN p.mint_cancelled IS NOT NULL THEN 'failed'
-              WHEN p.minted IS NOT NULL OR p.flushed IS NOT NULL THEN 'completed'
-              WHEN p.mint_queued IS NOT NULL THEN 'held'
-              ELSE 'pending' END
-       ELSE
-         CASE WHEN p.claimed IS NOT NULL THEN 'completed'
-              WHEN p.returned IS NOT NULL OR p.cancelled IS NOT NULL THEN 'failed'
-              WHEN p.unpayable IS NOT NULL OR p.disputed IS NOT NULL THEN 'held'
-              ELSE 'pending' END
-  END`;
-
-/** Where a PSM transfer has got to, in its own direction's words. */
-const PSM_STAGE = `
-  CASE WHEN p.direction = 'deposit' THEN
-         CASE WHEN p.mint_cancelled IS NOT NULL AND p.claimed IS NOT NULL THEN 'refunded'
-              WHEN p.mint_cancelled IS NOT NULL THEN 'cancelled'
-              WHEN p.minted IS NOT NULL OR p.flushed IS NOT NULL THEN 'minted'
-              WHEN p.mint_queued IS NOT NULL THEN 'queued'
-              ELSE 'deposited' END
-       ELSE
-         CASE WHEN p.claimed IS NOT NULL THEN 'claimed'
-              WHEN (p.returned IS NOT NULL OR p.cancelled IS NOT NULL) AND p.minted IS NOT NULL THEN 'reminted'
-              WHEN p.cancelled IS NOT NULL THEN 'cancelled'
-              WHEN p.returned IS NOT NULL THEN 'returned'
-              WHEN p.unpayable IS NOT NULL THEN 'unpayable'
-              WHEN p.disputed IS NOT NULL THEN 'disputed'
-              WHEN p.credited IS NOT NULL THEN 'credited'
-              ELSE 'initiated' END
-  END`;
+  CASE WHEN p.state IN ('cancelled', 'returned') THEN 'failed'
+       WHEN p.state IN ('minted', 'claimed') THEN 'completed'
+       WHEN p.state IN ('queued', 'unpayable', 'disputed') THEN 'held'
+       ELSE 'pending' END`;
 
 /**
  * Every transfer, in one shape. A UTXO transfer rides NTT, so NTT lists only what no other rail
@@ -161,18 +137,16 @@ const UNION = `
   UNION ALL
   SELECT 'psm:' || p.id, 'psm', 'psm',
          (p.initiated->>'blockTimestamp')::bigint,
-         CASE p.direction WHEN 'deposit' THEN p.corridor ELSE 'hydration' END, p.sender,
-         CASE p.direction WHEN 'deposit' THEN 'hydration' ELSE p.corridor END, p.recipient,
-         -- What the sender sent: USDC into the vault, or the HOLLAR burned — both in USDC's units.
+         CASE WHEN ${PSM_MINT} THEN p.corridor ELSE 'hydration' END, p.sender,
+         CASE WHEN ${PSM_MINT} THEN 'hydration' ELSE p.corridor END, p.recipient,
+         -- What the message carries, in USDC's units whichever token it stands for.
          -- A credit cancelled out of the queue gave its gross back: no fee was kept.
-         'psm:' || p.direction, p.amount, NULL, CASE WHEN p.cancelled IS NULL THEN p.fee END,
-         ${PSM_STATUS}, ${PSM_STAGE},
+         'psm:' || p.kind, p.amount, NULL, CASE WHEN p.cancelled IS NULL THEN p.fee END,
+         ${PSM_STATUS}, p.state,
          ${refs(
            "p.initiated",
-           "p.minted",
            "p.mint_queued",
-           "p.flushed",
-           "p.mint_cancelled",
+           "p.minted",
            "p.credited",
            "p.claimed",
            "p.unpayable",

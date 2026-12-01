@@ -232,42 +232,37 @@
 
         psm(v, r) {
           const since = r.initiated?.blockTimestamp;
-          // The view's symbol is what was sent; a redemption pays out the other one.
+          // The view's symbol is what the message stands for; the vault always pays out USDC.
           const usdc = { ...v, symbol: "USDC" };
-          if (r.direction === "deposit") {
-            const minted = r.minted ?? r.flushed;
+          const deposit = r.kind === "deposit";
+          const sent = legCard({
+            where: v.from_chain,
+            kind: deposit ? "deposited" : "redeemed",
+            ref: r.initiated,
+            rows: [["", money(r.amount, v)]],
+          });
+          if (deposit) {
             return [
-              legCard({ where: v.from_chain, kind: "deposited", ref: r.initiated, rows: [["", money(r.amount, v)]] }),
+              sent,
               r.mint_queued
                 ? legCard({
                     where: v.to_chain,
                     kind: "queued",
                     ref: r.mint_queued,
-                    held: !minted && !r.mint_cancelled,
+                    held: !r.minted && !r.cancelled,
                     rows: [["", '<span class="dim">minting was paused or over its limit</span>']],
                     since,
                   })
                 : "",
-              r.mint_cancelled
-                ? legCard({ where: v.to_chain, kind: "cancelled", ref: r.mint_cancelled, since })
-                : legCard({ where: v.to_chain, kind: "minted", ref: minted, pending: !minted, since }),
-              // A cancelled mint's USDC comes back through the vault's payout queue.
-              r.mint_cancelled
-                ? legCard({
-                    where: v.from_chain,
-                    kind: "refunded",
-                    ref: r.claimed,
-                    pending: !r.claimed,
-                    rows: r.net_amount ? [["", money(r.net_amount, v)]] : [],
-                    since,
-                  })
-                : "",
+              r.cancelled
+                ? legCard({ where: v.to_chain, kind: "cancelled", ref: r.cancelled, since })
+                : legCard({ where: v.to_chain, kind: "minted", ref: r.minted, pending: !r.minted, since }),
             ];
           }
           const booked = r.credited ?? r.disputed;
           const settled = r.claimed ?? r.unpayable;
           return [
-            legCard({ where: v.from_chain, kind: "redeemed", ref: r.initiated, rows: [["", money(r.amount, v)]] }),
+            sent,
             r.returned
               ? legCard({
                   where: v.to_chain,
@@ -297,10 +292,6 @@
                     rows: r.net_amount ? [["", money(r.net_amount, usdc)]] : [],
                     since,
                   }),
-            // Sent back either way, the HOLLAR is minted again to who redeemed.
-            r.returned || r.cancelled
-              ? legCard({ where: v.from_chain, kind: "re-minted", ref: r.minted, pending: !r.minted, since })
-              : "",
           ];
         },
       };
@@ -404,17 +395,19 @@
         ],
 
         psm: (v, r) => {
-          const deposit = r.direction === "deposit";
+          const deposit = r.kind === "deposit";
           const usdc = { ...v, symbol: "USDC" };
           // A credit cancelled out of the queue gave its gross back: no fee kept, nothing received.
           const kept = r.cancelled ? {} : r;
+          // HOLLAR is minted at par, counted in USDC's units like every PSM amount.
+          const minted = r.minted ? money(r.amount, { symbol: "HOLLAR", decimals: v.decimals }) : dim;
           return [
             [
               deposit ? "Deposit" : "Redemption",
               [
                 ["Amount", money(r.amount, v)],
                 ...(deposit
-                  ? [["Minted", r.hollar_amount ? money(r.hollar_amount, { symbol: "HOLLAR", decimals: 18 }) : dim]]
+                  ? [["Minted", minted]]
                   : [
                       ["Fees", fees(usdc, [["Redemption", kept.fee]])],
                       ["Received", kept.net_amount ? money(kept.net_amount, usdc) : dim],
@@ -422,7 +415,7 @@
                 ["Sender", `${chainBadge(v.from_chain)}${addrLink(r.sender, v.from_chain)}`],
                 ["Recipient", `${chainBadge(v.to_chain)}${addrLink(r.recipient, v.to_chain)}`],
                 ["Origin transaction", ref(r.initiated)],
-                ["Destination transaction", ref(deposit ? (r.minted ?? r.flushed) : r.claimed)],
+                ["Destination transaction", ref(deposit ? r.minted : r.claimed)],
               ],
             ],
             [
@@ -430,8 +423,9 @@
               [
                 ["Stage", badge(v.stage)],
                 ["Message sequence", mono(r.sequence)],
-                ["Pending mint", mono(r.pending_id)],
-                ["Payout queue slot", mono(r.queue_id)],
+                // The numbers the contracts' flush and cancel calls take.
+                ["Pending mint", mono(r.pending_id?.split(":")[1])],
+                ["Payout queue slot", mono(r.queue_index)],
               ],
             ],
           ];

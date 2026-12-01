@@ -6,6 +6,7 @@ import { bytesToHex } from "viem";
 import { jsonTopic } from "../../abi";
 import { liveIntervalMs } from "../../config";
 import { applyRewinds, insertEvents, loadCursor, saveCursor, type RawEvent } from "../../db";
+import { deliveredVaa } from "../../ingest/vaa";
 import log from "../../logger";
 import type { Watch } from "../../types";
 import { BoundedQueue } from "../../utils";
@@ -35,6 +36,10 @@ interface IndexedLog {
   txHash?: string;
   /** Who sent that transaction. Free here, unlike on an EVM chain. */
   sender?: string;
+  /** Whether `txHash` is the log's own: its `Executed` came in the same extrinsic. */
+  own?: boolean;
+  /** The Wormhole message that transaction delivered, where a watch asks for it. */
+  vaa?: string;
   /** The extrinsic it ran in, by index in the block — absent for a hook's work, like an XCM delivery. */
   extrinsic?: number;
 }
@@ -232,6 +237,7 @@ export class SubstrateWatcher {
             data: l.data,
             sender: l.sender,
             extrinsic: l.extrinsic === undefined ? undefined : `${block.number}-${l.extrinsic}`,
+            vaa: l.vaa,
           }));
         const n = await insertEvents(this.cfg.name, events);
         if (n > 0) this.onIngest?.(this.cfg.name);
@@ -357,6 +363,7 @@ export class SubstrateWatcher {
       `block #${n} events`,
     );
     const logs = this.extractEvmLogs(records as unknown as RawRecord[]);
+    await this.deliveries(logs, at, n);
     // Only blocks that produced something we index are worth a timestamp read.
     const timestamp = logs.length
       ? Number(
@@ -387,19 +394,19 @@ export class SubstrateWatcher {
 
     for (let i = 0; i < records.length; i++) {
       const evt = records[i].event;
+      const phase = records[i].phase;
+      const extrinsic = phase?.type === "ApplyExtrinsic" ? Number(phase.value) : undefined;
 
       if (evt.type === "Ethereum" && evt.value.type === "Executed") {
         const { transaction_hash, from } = evt.value.value as EthereumExecuted;
         for (const l of awaiting) {
           l.txHash = transaction_hash;
           l.sender = from;
+          l.own = extrinsic !== undefined && l.extrinsic === extrinsic;
         }
         awaiting = [];
         continue;
       }
-
-      const phase = records[i].phase;
-      const extrinsic = phase?.type === "ApplyExtrinsic" ? Number(phase.value) : undefined;
 
       if (evt.type === "Intent" && evt.value.type === "IntentSubmitted") {
         const entry = this.iceSubmitted(evt.value.value as IceSubmitted, i, extrinsic);
@@ -426,6 +433,49 @@ export class SubstrateWatcher {
       awaiting.push(entry);
     }
     return out;
+  }
+
+  /**
+   * Name the Wormhole message each log's transaction delivered, for the watches that ask. The
+   * transaction is read from the block's own state, where Frontier keeps the ethereum block it
+   * built, so it is there whenever the events are. Only a log's own transaction is read: a call
+   * that came in without one waits on the next `Executed` in its block and takes that hash, and
+   * would take that transaction's message with it.
+   *
+   * A transaction the state does not hold is logged and left unread. The state is the block's
+   * own, so reading it again would say the same, and one delivery is not worth holding every
+   * role on the chain for.
+   *
+   * @param logs The block's logs, tagged in place.
+   * @param at The block's hash.
+   * @param n The block.
+   */
+  private async deliveries(logs: IndexedLog[], at: `0x${string}`, n: bigint): Promise<void> {
+    const asked = logs.filter((l) => l.own && this.targets.get(l.address)?.some((w) => w.vaa));
+    if (asked.length === 0) return;
+
+    const ethereum = this.client.getUnsafeApi().query.Ethereum;
+    const [block, statuses] = (await withTimeout(
+      Promise.all([
+        ethereum.CurrentBlock.getValue({ at }),
+        ethereum.CurrentTransactionStatuses.getValue({ at }),
+      ]),
+      `block #${n} ethereum transactions`,
+    )) as [EthereumBlock | undefined, EthereumStatus[] | undefined];
+
+    for (const l of asked) {
+      const hash = l.txHash!.toLowerCase();
+      const status = statuses?.find((s) => s.transaction_hash.toLowerCase() === hash);
+      const tx = status && block?.transactions[status.transaction_index]?.value;
+      // EIP-7702 spells its calldata `data`; every other kind, `input`.
+      const input = tx?.input ?? tx?.data;
+      if (!status || !input) {
+        log.error(`[${this.cfg.name}] block #${n}: no ethereum transaction ${l.txHash} in state`);
+        continue;
+      }
+      const call = { to: status.to ?? null, input: bytesToHex(input) };
+      l.vaa = deliveredVaa(call, l.address) ?? undefined;
+    }
   }
 
   /**
@@ -521,3 +571,7 @@ type EthereumExecuted = {
   to: string;
   transaction_hash: string;
 };
+
+/** `Ethereum.CurrentBlock` and `CurrentTransactionStatuses`, as far as they are read. */
+type EthereumBlock = { transactions: { value: { input?: Uint8Array; data?: Uint8Array } }[] };
+type EthereumStatus = { transaction_hash: string; transaction_index: number; to?: string };
