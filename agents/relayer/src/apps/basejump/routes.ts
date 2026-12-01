@@ -26,7 +26,7 @@ export const ROUTES: BasejumpRoute[] = [
     receiver: "0x35bf3a1b9ac564c8f66c97cea1ee410cd3f97c8a",
   },
   {
-    // EURC. Fill both from deployments/prod/basejump-base.json once `pnpm migrate:basejump-base`
+    // EURC. Fill both from deployments/prod/basejump-base.json once `pnpm migrate:basejump-base prod`
     // has run: sourceEmitter = 001-deploy-emitter.proxyAddress, receiver = 005-deploy-receiver
     // .proxyAddress. Until then the app skips this route (see app.ts). The emitter stays
     // disarmed until the Base TC Safe arms it after this route is live. Checklist:
