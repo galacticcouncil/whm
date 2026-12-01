@@ -1,10 +1,12 @@
 import { encodeFunctionData } from "viem";
 
 import type { ifs } from "@whm/common/evm";
+import { forgeArtifact } from "@whm/common/evm/artifacts";
 import type { WalletContext } from "../types";
 
 import emitterJson from "../../../contracts/out/BasejumpEmitter.sol/BasejumpEmitter.json";
-import erc1967ProxyJson from "../../../contracts/out/ERC1967Proxy.sol/ERC1967Proxy.json";
+
+const erc1967ProxyJson = forgeArtifact("ERC1967Proxy");
 
 /** Wormhole consistency levels the emitter's constructor accepts: instant (200) or safe (201). */
 export type FastPathConsistency = 200 | 201;
@@ -83,7 +85,7 @@ export async function deploy(params: DeployParams): Promise<DeployResult> {
     args: [wormholeCore],
   });
 
-  const { abi: proxyAbi, bytecode: proxyBytecode } = erc1967ProxyJson as ifs.ContractArtifact;
+  const { abi: proxyAbi, bytecode: proxyBytecode } = erc1967ProxyJson;
 
   const proxyHash = await walletClient.deployContract({
     abi: proxyAbi,
