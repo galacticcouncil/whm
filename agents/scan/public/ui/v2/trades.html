@@ -55,6 +55,7 @@
       import {
         NAV,
         addrLink,
+        amount,
         agoLong,
         asset,
         assetIcon,
@@ -72,6 +73,7 @@
         statusBadge,
         statusLabel,
         topbar,
+        tradeBadge,
         versionTag,
       } from "/shared/app.js";
 
@@ -83,7 +85,7 @@
 
       const LIMIT = 25;
       const COLS = 6;
-      const STATES = ["pending", "closing", "completed", "refunded", "expired"];
+      const STATES = ["pending", "closing", "completed", "closed", "expired"];
       const el = (id) => document.getElementById(id);
 
       /** What A is credited and sells — the rail's unit. */
@@ -140,8 +142,8 @@
         (r.planned ?? r.order_count) > 1 ? pill("Twap", "var(--lavender)") : pill("Swap", "var(--sky)");
 
       /**
-       * What the trade sold — the Hydration asset its ICE orders sold, else the ETH — and what the user
-       * has received so far.
+       * What the trade sold — the Hydration asset its ICE orders sold, else the ETH — what the user
+       * has received so far, and any ETH refunded.
        */
       function assets(r) {
         const d = dest(r);
@@ -154,7 +156,10 @@
           Number(r.received) > 0
             ? asset(r.received, d, r.destination_asset ?? "", chainIcon(destChain(r)))
             : `<span class="asset-chip">${icon(chainIcon(destChain(r)), d?.symbol)}<span class="sym">${esc(d?.symbol ?? r.destination_asset ?? "?")}</span></span>`;
-        return `<span class="assets">${sold}<span class="arrow">→</span>${out}</span>`;
+        const back = r.refunded
+          ? `<span class="refund-note" title="Refunded to ${esc(r.refund_to ?? "")}">↩ ${esc(amount(r.refunded_amount, 18))} ETH</span>`
+          : "";
+        return `<span class="assets">${sold}<span class="arrow">→</span>${out}</span>${back}`;
       }
 
       let shown = new Set();
@@ -175,7 +180,7 @@
               <td data-label="From">${end("hydration", r.caller)}</td>
               <td data-label="To">${end(destChain(r), r.recipient)}</td>
               <td data-label="Assets">${assets(r)}</td>
-              <td class="r" data-label="Status">${statusBadge(r.status)}</td>
+              <td class="r" data-label="Status">${tradeBadge(r)}</td>
             </tr>`;
           })
           .join("");

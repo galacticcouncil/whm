@@ -703,11 +703,11 @@ const STATUS = {
     label: "Closing",
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6"/></svg>',
   },
-  // An intents v2 trade whose ETH went back to its refund address.
-  refunded: {
+  // An intents v2 trade its owner closed short of its planned orders, paid out.
+  closed: {
     cls: "expired",
-    label: "Refunded",
-    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+    label: "Closed",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor"/></svg>',
   },
   expired: {
     cls: "expired",
@@ -720,10 +720,23 @@ const STATUS = {
 export const statusLabel = (s) => STATUS[s]?.label ?? s;
 
 /**
+ * An intents v2 trade's status badge, saying for a closed one how far it got.
+ *
+ * @param {{status: string, swapped: number, planned: number|null, order_count: number, refunded: boolean, refunded_amount: string}} trade
+ * @returns The badge's HTML.
+ */
+export function tradeBadge(trade) {
+  if (trade.status !== "closed") return statusBadge(trade.status);
+  const of = trade.planned ?? trade.order_count;
+  const rest = trade.refunded ? ` · ${amount(trade.refunded_amount, 18)} ETH refunded` : "";
+  return statusBadge("closed", { title: `Closed by its owner · ${trade.swapped} of ${of} orders swapped${rest}` });
+}
+
+/**
  * Where a transfer is, as the explorer's status badge: done green, in flight sky, held amber,
  * failed red. `compact` is the round icon-only form a list column uses.
  *
- * @param {string} status `completed`, `pending`, `held`, `failed` — an intents v2 trade's `closing`, `refunded` —
+ * @param {string} status `completed`, `pending`, `held`, `failed` — an intents v2 trade's `closing`, `closed` —
  *   or an oracle update's
  *   `delivered`, `expired`.
  * @param {{compact?: boolean, title?: string}} [opts]

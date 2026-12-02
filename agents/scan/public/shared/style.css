@@ -799,6 +799,14 @@ a.addr-pill:hover .ext-site {
   color: var(--text-lowest);
 }
 
+/* ETH an intents v2 trade sent back to its refund address, under what it sold and received. */
+.refund-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--orange);
+  font-size: 12px;
+}
+
 /* A transfer's end: its chain and its account side by side, wrapping only when it must. */
 .end-row {
   display: inline-flex;

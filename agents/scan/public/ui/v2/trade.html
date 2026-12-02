@@ -41,6 +41,7 @@
         short,
         statusBadge,
         topbar,
+        tradeBadge,
       } from "/shared/app.js";
 
       topbar("scan", NAV);
@@ -100,8 +101,7 @@
         const landed = onNear || delivered.every((p) => p.dest_at);
         const held = BigInt(trade.held ?? 0);
         let text;
-        if (refunded) text = "Refunded to Ethereum";
-        else if (!delivered.length) text = "Awaiting payout";
+        if (!delivered.length) text = refunded ? "Refunded to Ethereum" : "Awaiting payout";
         else if (trade.recipient_kind === 1) text = "Transferred on NEAR";
         else text = `${landed ? "Withdrawn" : "Withdrawing"} to ${d?.name ?? "its chain"}`;
         return { onNear, delivered, landed, held, text };
@@ -137,7 +137,9 @@
               <div>${right}</div>
             </div>
             <div class="ts-foot">
-              <div><div class="ts-k">Total spent</div><div>${asset(trade.sold, ETH, "", chainIcon("ethereum"))}</div></div>
+              <div><div class="ts-k">Total spent</div><div>${asset(trade.sold, ETH, "", chainIcon("ethereum"))}</div>${
+                trade.refunded ? `<div class="ts-note">+ ${asset(trade.refunded_amount, ETH)} refunded</div>` : ""
+              }</div>
               <div><div class="ts-k">Execution</div><div>${execution(trade)}</div></div>
               <div><div class="ts-k">Delivery</div><div>${esc(s.text)}</div></div>
             </div>
@@ -178,21 +180,21 @@
       }
 
       /**
-       * Every payout, oldest first: what left `A`, and — for a withdrawal — what it pays on the
+       * Every delivery, oldest first: what left `A`, and — for a withdrawal — what it pays on the
        * destination chain, the difference being the bridge's and miner's fees, with a link to its
        * transaction there: named on NEAR as the withdrawal is submitted, confirming until the
-       * connector verifies it landed. A refund goes back to Ethereum.
+       * connector verifies it landed.
        */
       function payouts(trade, list) {
         const d = DEST[trade.destination_asset];
         const chain = trade.recipient_kind === 1 ? "near" : (d?.chain ?? null);
         const offNear = chain && chain !== "near";
         const rows = list
+          .filter((p) => p.state === "delivered")
           .map((p) => {
-            const refund = p.state === "refunded";
-            const amount = refund ? asset(p.amount, ETH) : asset(p.amount, d, trade.destination_asset ?? "", chainIcon(chain));
+            const amount = asset(p.amount, d, trade.destination_asset ?? "", chainIcon(chain));
             const landed =
-              !refund && offNear
+              offNear
                 ? p.dest_tx
                   ? `${asset(p.dest_amount, d, trade.destination_asset ?? "", chainIcon(chain))} ${destTxLink(p.dest_tx, null, DEST_TX[chain] ?? chain, "↗")}${p.dest_at ? "" : ` ${dim("· confirming")}`}`
                   : dim("sending")
@@ -212,6 +214,33 @@
             <table class="tbl">
               <thead><tr><th>Time</th><th>Kind</th><th>Amount</th><th>Received</th><th class="r">NEAR tx</th></tr></thead>
               <tbody>${rows || `<tr><td class="table-error" colspan="5">none yet</td></tr>`}</tbody>
+            </table>
+          </div>`;
+      }
+
+      /**
+       * Every refund, oldest first: `A`'s ETH back to the terms' refund address on Ethereum, through
+       * POA — after the deadline, or a close's countdown. Absent when nothing was refunded.
+       */
+      function refunds(trade, list) {
+        const rows = list
+          .filter((p) => p.state === "refunded")
+          .map(
+            (p) => `<tr>
+              <td>${when(p.signed?.blockTimestamp)}</td>
+              <td>${asset(p.amount, ETH, "", chainIcon("ethereum"))}</td>
+              <td>${addrLink(trade.refund_to, "ethereum")}</td>
+              <td class="r">${eventLink(p.signed)}</td>
+            </tr>`,
+          )
+          .join("");
+        if (!rows) return "";
+        return `
+          <div class="panel">
+            <div class="panel-head"><span class="t">Refunds</span><span class="note">ETH back to the refund address.</span></div>
+            <table class="tbl">
+              <thead><tr><th>Time</th><th>Amount</th><th>To</th><th class="r">NEAR tx</th></tr></thead>
+              <tbody>${rows}</tbody>
             </table>
           </div>`;
       }
@@ -249,14 +278,15 @@
         ].join("");
 
         main.innerHTML = `
-          <h1 class="page-title">Trade ${esc(tradeId(trade.auth_path))} <span class="sub">${statusBadge(trade.status)}</span></h1>
+          <h1 class="page-title">Trade ${esc(tradeId(trade.auth_path))} <span class="sub">${tradeBadge(trade)}</span></h1>
           ${status(trade, list)}
           <div class="panel">
             <div class="panel-head"><span class="t">Terms</span></div>
             ${terms}
           </div>
           ${ordersPanel(trade, orders)}
-          ${payouts(trade, list)}`;
+          ${payouts(trade, list)}
+          ${refunds(trade, list)}`;
       }
 
       async function load() {

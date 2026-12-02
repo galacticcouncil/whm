@@ -235,21 +235,29 @@ export async function listUtxoPayouts(afterMs: number, limit: number): Promise<U
  * - `planned`: how many orders its ICE intent was submitted for (`intent_v2_ice`); null for a
  *   direct `dispatch`, or a DCA without a budget.
  * - `settle_at`, `close_vaa`: from the owner's closes (`intent_v2_closes`), as for `/api/terms`.
- * - `status`: `refunded` once a refund was signed; `completed` once every planned order is swapped —
- *   or, with no planned count to go by, the deadline or a close's countdown has passed — and a
- *   delivery was signed after the last swap, which emptied `A`; `closing` once closed, until then;
- *   `expired` past the deadline with nothing paid out; else `pending`.
+ * - `refunded`, `refunded_amount`: whether ETH went back to `refundTo`, and how much — a detail of
+ *   the trade, never its status: a TWAP can deliver nine orders and refund the tenth.
+ * - `status`: how the trade ended. `closed` once a trade its owner closed short of its planned
+ *   orders is paid out — a refund signed, or `A` emptied by a delivery after the last swap with the
+ *   countdown passed; `completed` once every planned order is swapped — or, with no planned count to
+ *   go by, the deadline or a close's countdown has passed — and a delivery was signed after the last
+ *   swap, which emptied `A`; `closing` once closed, until then; `expired` past the deadline with
+ *   nothing swapped, its ETH refunded or still to be; else `pending`.
  */
 const TRADES = `
-  SELECT t.*, p.delivered, p.received, p.refunded, p.payouts, c.settle_at, c.close_vaa,
+  SELECT t.*, p.delivered, p.received, p.refunded, p.refunded_amount, p.payouts, c.settle_at, c.close_vaa,
          t.eth_in - p.refunded_amount AS sold,
-         CASE WHEN p.refunded THEN 'refunded'
+         CASE WHEN c.settle_at IS NOT NULL AND (t.planned IS NULL OR t.swapped < t.planned)
+                   AND (p.refunded
+                        OR (t.swapped > 0 AND p.last_delivered_at >= t.last_swapped_at
+                            AND c.settle_at * 1000 <= EXTRACT(EPOCH FROM now()) * 1000))
+                THEN 'closed'
               WHEN t.swapped > 0 AND p.last_delivered_at >= t.last_swapped_at
                    AND (t.swapped >= t.planned
                         OR LEAST(t.deadline, c.settle_at) * 1000 <= EXTRACT(EPOCH FROM now()) * 1000)
                 THEN 'completed'
               WHEN c.settle_at IS NOT NULL THEN 'closing'
-              WHEN t.deadline * 1000 <= EXTRACT(EPOCH FROM now()) * 1000 AND p.payouts = 0 THEN 'expired'
+              WHEN t.swapped = 0 AND t.deadline * 1000 <= EXTRACT(EPOCH FROM now()) * 1000 THEN 'expired'
               ELSE 'pending' END AS status
     FROM (
       SELECT DISTINCT ON (o.auth_path)
