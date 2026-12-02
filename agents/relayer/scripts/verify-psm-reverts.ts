@@ -375,6 +375,31 @@ function installMock(chainId: number, outcome: () => Outcome) {
       case "eth_sendRawTransaction":
         sent.push((params as [Hex])[0]);
         return { jsonrpc: "2.0", id, result: `0x${"22".repeat(32)}` };
+      case "eth_getTransactionReceipt": {
+        // The queue's nonce lane resolves a task once its receipt is seen: a sent transaction mines.
+        const hash = (params as [Hex])[0];
+        if (sent.length === 0 || hash !== `0x${"22".repeat(32)}`) return { jsonrpc: "2.0", id, result: null };
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            blockHash: `0x${"ab".repeat(32)}`,
+            blockNumber: "0x1",
+            contractAddress: null,
+            cumulativeGasUsed: "0x5208",
+            effectiveGasPrice: "0x12a05f200",
+            from: privateKeyToAccount(KEY).address,
+            gasUsed: "0x5208",
+            logs: [],
+            logsBloom: `0x${"00".repeat(256)}`,
+            status: "0x1",
+            to: TO,
+            transactionHash: hash,
+            transactionIndex: "0x0",
+            type: "0x2",
+          },
+        };
+      }
       default:
         return { jsonrpc: "2.0", id, error: { code: -32601, message: `mock: unhandled ${method}` } };
     }

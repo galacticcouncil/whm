@@ -2,7 +2,6 @@ import {
   BaseError,
   ContractFunctionRevertedError,
   TransactionReceiptNotFoundError,
-  WaitForTransactionReceiptTimeoutError,
   type Hash,
   type TransactionReceipt,
 } from "viem";
@@ -14,13 +13,14 @@ import logger from "../../../logger";
 
 import { GAS_MARGIN_BPS, KEEPER_TX_STUCK_MS } from "../config";
 
-/** How long a keeper waits for its own receipt before carrying the transaction as in flight. */
-const RECEIPT_TIMEOUT_MS = 120_000;
-
 export interface KeeperCtx {
   clients: ChainClients;
-  /** The process's one queue, shared with deliveries: one wallet, one nonce lane. */
-  queue: { add(task: Task): Promise<void> };
+  /**
+   * The process's one queue, shared with deliveries: one wallet, one nonce lane. `add` resolves the
+   * receipt of a transaction the task sent, once its nonce is known mined, or undefined when the
+   * simulation said the work is done or can never succeed (see `engine/queue.ts`).
+   */
+  queue: { add(task: Task): Promise<TransactionReceipt | undefined> };
   alerter: Alerter;
   /** Whether keepers may send (`PSM_KEEPER`). Watchers run regardless. */
   enabled: boolean;
@@ -57,16 +57,25 @@ export function isRevert(e: unknown): boolean {
 }
 
 /**
- * Send one call through the shared queue, then wait for the receipt outside it, as deliveries do,
- * so the lane is free for the next task while this one mines. `submit` simulates first, so a revert
- * surfaces here, named, before a nonce is spent.
+ * Send one call through the shared queue and take the queue's receipt as the outcome, as deliveries
+ * do. The queue holds the wallet's nonce until a transaction at it is known mined and resolves only
+ * a receipt of a transaction this task sent, so there is no second wait here. `submit` simulates
+ * first, so a revert surfaces here, named, before a nonce is spent.
+ *
+ * The queue resolves undefined after a send only when a repeat send at the same nonce simulated as
+ * done or dead (engine/queue.ts settle(), then drain()'s isDone/isDead branch): the earlier send may
+ * still mine. That send comes back as `inflight`, for the caller to carry and check. This is
+ * defensive: with today's vault and facilitator none of the drain or flush revert names is done or
+ * dead, so a keeper's repeat send rejects with its revert instead, the lane keeps the nonce held,
+ * and the keeper carries nothing.
  *
  * @param opts `gasFloor`: the least gas limit to send with, whatever the estimate.
- * @returns The hash, and the receipt unless the wait for it failed: a transaction sent and not seen
- *          mined comes back as `inflight`, for the caller to carry. No hash means the queue judged
- *          the work already done and sent nothing.
- * @throws The queue's rejection (a revert or a fault), or when the receipt is another
- *         transaction's or a revert.
+ * @returns The hash and the receipt; or `inflight` as above; or nothing when the queue judged the
+ *          work already done and sent nothing.
+ * @throws The queue's rejection: a revert, or an outcome the queue could not observe (the nonce
+ *         mined without a receipt of this task's, or a fault). The keeper loop logs it and the next
+ *         tick simulates again; the contracts refuse work already done.
+ * @throws When the receipt is a revert.
  */
 export async function sendAndWait(
   ctx: KeeperCtx,
@@ -75,7 +84,7 @@ export async function sendAndWait(
   opts: { gasFloor?: bigint } = {},
 ): Promise<{ hash?: Hash; receipt?: TransactionReceipt; inflight?: Inflight }> {
   const sent: { tx?: Inflight } = {};
-  await ctx.queue.add({
+  const receipt = await ctx.queue.add({
     label,
     logger: ctx.log,
     submit: async (nonce) => {
@@ -84,28 +93,13 @@ export async function sendAndWait(
       return hash;
     },
   });
+  if (receipt) {
+    if (receipt.status !== "success") throw new Error(`${label}: ${receipt.transactionHash} reverted on chain`);
+    return { hash: receipt.transactionHash, receipt };
+  }
   const tx = sent.tx;
   if (!tx) return {};
-
-  let receipt: TransactionReceipt;
-  try {
-    receipt = await ctx.clients.publicClient.waitForTransactionReceipt({
-      hash: tx.hash,
-      timeout: RECEIPT_TIMEOUT_MS,
-    });
-  } catch (e) {
-    // Broadcast and its nonce spent: whatever failed was the wait, not the transaction.
-    if (!(e instanceof WaitForTransactionReceiptTimeoutError)) {
-      ctx.log.warn(`${label}: receipt wait for ${tx.hash} failed: ${(e as Error).message}`);
-    }
-    return { hash: tx.hash, inflight: tx };
-  }
-  // viem follows a replacement at the same nonce; only this transaction's own receipt counts.
-  if (receipt.transactionHash.toLowerCase() !== tx.hash.toLowerCase()) {
-    throw new Error(`${label}: ${tx.hash} was replaced by ${receipt.transactionHash}`);
-  }
-  if (receipt.status !== "success") throw new Error(`${label}: ${tx.hash} reverted on chain`);
-  return { hash: tx.hash, receipt };
+  return { hash: tx.hash, inflight: tx };
 }
 
 /**
@@ -116,9 +110,12 @@ export async function sendAndWait(
  * nodes at different heights, costs at most one wasted transaction: both keepers simulate before
  * they send, and the contracts refuse work already done.
  *
- * Past `KEEPER_TX_STUCK_MS` unmined it is reported: the queue reloads its nonce only on "nonce too
- * low", so a transaction that never mines holds back everything after it on the wallet, deliveries
- * included, until a restart.
+ * Past `KEEPER_TX_STUCK_MS` unmined it is reported. The queue's held-nonce alert reports a send once
+ * while its task waits on the lane; after the task has left the lane it fires only for another task
+ * that waits on it, and a keeper carrying a transaction adds none. So after the task has left the
+ * lane, this alert is the one that reports the transaction, which holds back every later send on the
+ * wallet, deliveries included. Reached only through sendAndWait's in-flight case, which is defensive
+ * with today's keeper calls.
  */
 export async function checkInflight(ctx: KeeperCtx, inflight: Inflight): Promise<InflightStatus> {
   const stuckKey = `psm:keeper-stuck:${inflight.hash}`;
