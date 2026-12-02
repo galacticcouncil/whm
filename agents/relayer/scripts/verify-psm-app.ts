@@ -1167,8 +1167,8 @@ async function main() {
   }
 
   // ─── 8. Receipts: a delivery that reverts on chain is handed back ───────────
-  // The queue resolves once a transaction is broadcast, so only the handler's receipt read sees a
-  // mined revert.
+  // The queue resolves the receipt of a transaction the task sent, once its nonce is known mined; the
+  // handler reads its status, so a mined revert is handed back.
   {
     logger.silent = true;
     const clients = await buildClients();
@@ -1221,7 +1221,7 @@ async function main() {
       () => console.log("  ", { ...reverted, message: revertedMsg || "(did not throw)" }),
     );
 
-    // viem returns a replacement's success receipt, so the handler checks whose it is. The mock serves
+    // viem returns a replacement's success receipt, so the queue checks whose it is. The mock serves
     // it for the original hash, which tests that comparison, not viem's replacement detection.
     mock.state.receipt = "replaced";
     const replaced = await run(13n);
@@ -1230,7 +1230,7 @@ async function main() {
       replaced.sent === 1 &&
         replaced.nexted === 0 &&
         replacedMsg.includes("mint") &&
-        replacedMsg.includes("was replaced by") &&
+        replacedMsg.includes("was taken by") &&
         replacedMsg.includes("33".repeat(32)),
       "receipt: a delivery whose receipt is for another transaction (a replacement) rejects the handler for a retry, naming the route",
       () => console.log("  ", { ...replaced, message: replacedMsg || "(did not throw)" }),

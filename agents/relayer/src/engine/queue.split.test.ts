@@ -282,3 +282,97 @@ test("a first send that fails before anything is out (RPC error, nothing at n): 
   assert.equal(r?.status, "success");
   assert.deepEqual(net.sends.map((s) => `${s.msg}@${s.nonce}`), ["B@7"]);
 });
+
+
+// ─── A psm keeper's repeat send reverting with a reason that is not done or dead ─────────────────
+// With today's vault and facilitator no keeper revert name is done or dead (engine/revert.ts), so this
+// is the keeper path that does arise: the first send at n is out, the read node lost it, and the repeat
+// at n simulates as a revert (e.g. InsufficientLiquidity). The task rejects with that revert, n stays
+// held, the keeper carries nothing, and its next tick simulates again.
+
+const keeperAbi = parseAbi(["error InsufficientLiquidity(uint256 requested, uint256 available)"]);
+function insufficientLiquidity(): Error {
+  return new ContractFunctionRevertedError({
+    abi: keeperAbi,
+    data: encodeErrorResult({ abi: keeperAbi, errorName: "InsufficientLiquidity", args: [1n, 0n] }),
+    functionName: "drain",
+  });
+}
+
+/** Keeper task K: its first send goes out at n; its repeat simulates as a revert that is not done or dead. */
+function keeperTask(net: Net): Task {
+  let calls = 0;
+  return {
+    label: "K",
+    logger: silent,
+    submit: async (n) => {
+      if (++calls === 2) throw insufficientLiquidity();
+      return net.send("K", n);
+    },
+  };
+}
+
+/** K is added, its first send goes to node 0, and reads move to node 1, which never saw it. */
+async function keeperLeavesWithSendOut(net: Net, queue: ReturnType<typeof setup>["queue"]) {
+  net.onWait = (_h, call) => {
+    if (call === 1) net.readNode = 1;
+  };
+  const rk = await settle(queue.add(keeperTask(net)));
+  assert.equal(rk.ok, false, "K rejects with its repeat's revert: the keeper carries nothing");
+  assert.match(String((rk as { e: Error }).e?.message), /reverted/);
+  assert.equal(queue.nonce, 7, "the lane did not advance past K's unmined send");
+  return net.sends[0].hash;
+}
+
+test("keeper repeat reverts (not done): the next task, accepted at n by a node without K's send, never goes out at n+1 while K's send can mine", T, async () => {
+  const net = new Net();
+  const { queue, task } = setup(net);
+  await queue.init();
+  const k1 = await keeperLeavesWithSendOut(net, queue);
+
+  // D's send reaches node 1 (no K there) and is accepted at 7. Then K's send mines at 7.
+  net.sendNode = 1;
+  let firstWait = -1;
+  net.onWait = (hash) => {
+    if (firstWait < 0 && net.find(hash)?.msg === "D") {
+      firstWait = net.sends.length;
+      net.mine(k1);
+    }
+  };
+  const rd = await settle(queue.add(task("D")));
+  assert.equal(rd.ok, false, "D's send at 7 can no longer mine: rejected for a retry, not resolved");
+  assert.match(String((rd as { e: Error }).e?.message), /nonce 7 was taken by/);
+  assert.equal(queue.nonce, 8);
+  net.onWait = (hash) => net.mine(hash);
+  assert.equal((await queue.add(task("D")))?.status, "success");
+  assert.ok(net.sends.slice(0, firstWait).every((s) => s.nonce === 7), "nothing went out at 8 before 7 mined");
+  assert.deepEqual(net.sends.map((s) => `${s.msg}@${s.nonce}`), ["K@7", "D@7", "D@8"]);
+  assert.equal(net.delivered.get("K"), 1);
+  assert.equal(net.delivered.get("D"), 1);
+  assert.deepEqual(net.reverted, []);
+});
+
+test("keeper repeat reverts (not done): the next task refused at n by the node holding K's send holds, goes at n+1 once n mined, and K's next tick simulates as done", T, async () => {
+  const net = new Net();
+  const { queue, task } = setup(net);
+  await queue.init();
+  const k1 = await keeperLeavesWithSendOut(net, queue);
+
+  net.sendNode = 0; // node 0 holds K's send: D is refused (underpriced), no revert
+  let dDone = false;
+  const d = settle(queue.add(task("D"))).then((r) => ((dDone = true), r));
+  for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 2));
+  assert.equal(dDone, false, "D holds while 7 is occupied; it is not rejected");
+  assert.equal(net.sends.length, 1, "nothing of D's went out");
+  net.mine(k1);
+  net.onWait = (hash) => net.mine(hash);
+  const r = await d;
+  assert.ok(r.ok && r.v?.status === "success");
+
+  // The keeper's next tick: K again, which now simulates as already done and sends nothing.
+  const again: Task = { label: "K", logger: silent, submit: async (n) => net.send("K", n) };
+  assert.equal(await queue.add(again), undefined);
+  assert.deepEqual(net.sends.map((s) => `${s.msg}@${s.nonce}`), ["K@7", "D@8"]);
+  assert.equal(net.delivered.get("K"), 1);
+  assert.deepEqual(net.reverted, []);
+});

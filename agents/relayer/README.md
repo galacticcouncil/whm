@@ -220,10 +220,15 @@ PSM transaction, deliveries included, carries a 20% gas margin: both contracts w
   sweep of twenty older ids per tick for one a reorg revived. Flushes, oldest first, what fits the
   bucket's headroom and the inbound allowance read once per tick, up to five per tick, each waiting
   for its receipt.
-- **One keeper transaction in flight.** The next is sent only once it has mined; one unmined for
-  10 minutes is alerted, since an unmined transaction holds back the wallet's whole nonce lane. Once
-  its nonce is spent with no receipt for its hash, it was replaced (the usual fix for a stuck
-  transaction), and the keeper goes on.
+- **One keeper transaction in flight.** A keeper send goes through the wallet's nonce lane (below)
+  and its outcome is the lane's receipt, so the next is sent only once it has mined, and one that
+  does not mine is alerted by the lane. An outcome the lane could not observe fails the tick, and the
+  next tick simulates again. As a defensive case, the keeper carries a transaction itself when the
+  lane resolves without a receipt after a send (a repeat send simulated as done or dead). With
+  today's vault and facilitator none of the drain or flush revert names is done or dead, so this
+  does not arise: a repeat send rejects with its revert, the lane keeps the nonce held, and the next
+  tick simulates again. A carried transaction unmined for 10 minutes is alerted; once its nonce is
+  spent with no receipt for its hash, it was replaced, and the keeper goes on.
 - **Watchers.** psm-base: the vault's pause flags, the Base Wormhole message fee (non-zero breaks
   every fee-cap return), the reserve against principal + owed + unpayable (read at one block, alerted
   on the second short tick in a row), the books (principal
