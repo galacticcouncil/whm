@@ -42,6 +42,9 @@ CREATE INDEX IF NOT EXISTS idx_events_seq ON events (chain, seq);
 -- in without an ethereum transaction has. Added after the fact, so a re-scan fills it in.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS extrinsic TEXT;
 
+-- Only where a watch entry asks: the Wormhole message the transaction delivered, as a VAA id.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS vaa TEXT;
+
 CREATE TABLE IF NOT EXISTS cursors (
   chain        TEXT NOT NULL,
   role         TEXT NOT NULL,
@@ -104,6 +107,7 @@ export interface EventRow {
   data: string;
   sender: string | null;
   extrinsic: string | null;
+  vaa: string | null;
 }
 
 /** One raw log, as ingest writes it. */
@@ -118,6 +122,8 @@ export interface RawEvent {
   sender?: string;
   /** Substrate only: `<block>-<index>` of the extrinsic it ran in. */
   extrinsic?: string;
+  /** The Wormhole message its transaction delivered, as a VAA id. */
+  vaa?: string;
 }
 
 /**
@@ -133,8 +139,8 @@ export async function insertEvents(chain: string, events: RawEvent[]): Promise<n
   let inserted = 0;
   for (const e of events) {
     const r = await pool.query(
-      `INSERT INTO events (chain, tx_hash, log_index, address, block_number, block_timestamp, topics, data, sender, extrinsic)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      `INSERT INTO events (chain, tx_hash, log_index, address, block_number, block_timestamp, topics, data, sender, extrinsic, vaa)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (chain, tx_hash, log_index) DO UPDATE SET extrinsic = EXCLUDED.extrinsic
          WHERE events.extrinsic IS NULL AND EXCLUDED.extrinsic IS NOT NULL`,
       [
@@ -148,6 +154,7 @@ export async function insertEvents(chain: string, events: RawEvent[]): Promise<n
         e.data,
         e.sender?.toLowerCase() ?? null,
         e.extrinsic ?? null,
+        e.vaa ?? null,
       ],
     );
     inserted += r.rowCount ?? 0;

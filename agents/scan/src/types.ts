@@ -41,6 +41,13 @@ export interface Watch {
    * has no EVM origin to read.
    */
   sender?: boolean;
+  /**
+   * Resolve the Wormhole message a transaction delivered, for a receiver whose events do not name
+   * it: the VAA of a direct `receiveMessage(bytes)` call to the contract that logged. Costs a
+   * transaction lookup per matched transaction on an EVM chain, two state reads per such block on
+   * Hydration.
+   */
+  vaa?: boolean;
 }
 
 // ─── Events ──────────────────────────────────────────────────────
@@ -68,6 +75,8 @@ export interface LogEvent<A = Record<string, unknown>> {
   ref: EventRef;
   /** Who sent the transaction — only where the watch entry asked ingest to resolve it. */
   sender?: string;
+  /** The message its transaction delivered, as a VAA id — only where the watch entry asked. */
+  vaa?: string;
   eventName: string;
   args: A;
 }

@@ -234,6 +234,7 @@ export class Drain {
         role: leg.role,
         address: row.address,
         sender: row.sender ?? undefined,
+        vaa: row.vaa ?? undefined,
         ref: {
           chain: row.chain,
           blockNumber: row.block_number,

@@ -68,6 +68,7 @@
         deposit: "Deposit",
         withdraw: "Withdraw",
         basejump: "Basejump",
+        psm: "PSM",
       };
 
       let assets = [];
@@ -228,6 +229,71 @@
               : "",
           ];
         },
+
+        psm(v, r) {
+          const since = r.initiated?.blockTimestamp;
+          // The view's symbol is what the message stands for; the vault always pays out USDC.
+          const usdc = { ...v, symbol: "USDC" };
+          const deposit = r.kind === "deposit";
+          const sent = legCard({
+            where: v.from_chain,
+            kind: deposit ? "deposited" : "redeemed",
+            ref: r.initiated,
+            rows: [["", money(r.amount, v)]],
+          });
+          if (deposit) {
+            return [
+              sent,
+              r.mint_queued
+                ? legCard({
+                    where: v.to_chain,
+                    kind: "queued",
+                    ref: r.mint_queued,
+                    held: !r.minted && !r.cancelled,
+                    rows: [["", '<span class="dim">minting was paused or over its limit</span>']],
+                    since,
+                  })
+                : "",
+              r.cancelled
+                ? legCard({ where: v.to_chain, kind: "cancelled", ref: r.cancelled, since })
+                : legCard({ where: v.to_chain, kind: "minted", ref: r.minted, pending: !r.minted, since }),
+            ];
+          }
+          const booked = r.credited ?? r.disputed;
+          const settled = r.claimed ?? r.unpayable;
+          return [
+            sent,
+            r.returned
+              ? legCard({
+                  where: v.to_chain,
+                  kind: "returned",
+                  ref: r.returned,
+                  rows: [["", '<span class="dim">the fee was above its limit</span>']],
+                  since,
+                })
+              : legCard({
+                  where: v.to_chain,
+                  kind: r.disputed ? "disputed" : "credited",
+                  ref: booked,
+                  pending: !booked,
+                  held: !!r.disputed,
+                  since,
+                }),
+            r.returned || r.disputed
+              ? ""
+              : r.cancelled
+                ? legCard({ where: v.to_chain, kind: "cancelled", ref: r.cancelled, since })
+                : legCard({
+                    where: v.to_chain,
+                    kind: r.unpayable ? "unpayable" : "paid out",
+                    ref: settled,
+                    pending: !settled,
+                    held: !!r.unpayable,
+                    rows: r.net_amount ? [["", money(r.net_amount, usdc)]] : [],
+                    since,
+                  }),
+          ];
+        },
       };
 
       /** The detail cards, per rail: [title, [[label, html]]]. */
@@ -327,6 +393,43 @@
             ],
           ],
         ],
+
+        psm: (v, r) => {
+          const deposit = r.kind === "deposit";
+          const usdc = { ...v, symbol: "USDC" };
+          // A credit cancelled out of the queue gave its gross back: no fee kept, nothing received.
+          const kept = r.cancelled ? {} : r;
+          // HOLLAR is minted at par, counted in USDC's units like every PSM amount.
+          const minted = r.minted ? money(r.amount, { symbol: "HOLLAR", decimals: v.decimals }) : dim;
+          return [
+            [
+              deposit ? "Deposit" : "Redemption",
+              [
+                ["Amount", money(r.amount, v)],
+                ...(deposit
+                  ? [["Minted", minted]]
+                  : [
+                      ["Fees", fees(usdc, [["Redemption", kept.fee]])],
+                      ["Received", kept.net_amount ? money(kept.net_amount, usdc) : dim],
+                    ]),
+                ["Sender", `${chainBadge(v.from_chain)}${addrLink(r.sender, v.from_chain)}`],
+                ["Recipient", `${chainBadge(v.to_chain)}${addrLink(r.recipient, v.to_chain)}`],
+                ["Origin transaction", ref(r.initiated)],
+                ["Destination transaction", ref(deposit ? r.minted : r.claimed)],
+              ],
+            ],
+            [
+              "PSM",
+              [
+                ["Stage", badge(v.stage)],
+                ["Message sequence", mono(r.sequence)],
+                // The numbers the contracts' flush and cancel calls take.
+                ["Pending mint", mono(r.pending_id?.split(":")[1])],
+                ["Payout queue slot", mono(r.queue_index)],
+              ],
+            ],
+          ];
+        },
       };
 
       function render(t) {
@@ -369,7 +472,7 @@
       json(`${API}/transfers/filters`).then((f) => {
         assets = f?.assets ?? [];
         live(
-          "ntt,utxo,utxo-signs,basejump",
+          "ntt,utxo,utxo-signs,basejump,psm",
           () => {
             clearTimeout(pending);
             pending = setTimeout(load, 300);

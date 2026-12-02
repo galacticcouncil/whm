@@ -11,7 +11,7 @@ anyone may subscribe to. The **UI** is one site over all of them.
 ```
 ingest           chains → events → wh_messages + ntt_transfers      (no UI)
 app-intents      intent_orders + 1Click                             :8080
-app-transfers    every transfer: NTT, UTXO coins via Omni, Basejump :8081
+app-transfers    every transfer: NTT, UTXO via Omni, Basejump, PSM  :8081
 app-feeds        oracle relay updates, each feed's value over time  :8082
 ui               Hydration scan: Transfers · Orders · Orders v2 · Feeds :8083
 app-intents-v2   intent_v2_orders, and the terms still in play      :8084
@@ -101,6 +101,12 @@ comes from the `Ethereum.Executed` that Frontier emits _after_ the logs of each 
 watcher buffers logs and assigns the hash when it arrives. The XCM-driven deliveries have no such
 event, and keep a `blockHash-eventIndex` identity instead, which is the only name they have. The UI
 links the first kind to `/extrinsic/<hash>` and the second to `/event/<block>-<index>`.
+
+A watch entry with `vaa: true` has the Wormhole message each delivery carried read off its ethereum
+transaction. Frontier keeps the ethereum block it built in the block's own state
+(`Ethereum.CurrentBlock`, `Ethereum.CurrentTransactionStatuses`), so the transaction is read there,
+at the same block as the events, and the endpoint needs no eth API. A call that came in without an
+ethereum transaction has no message to read.
 
 NEAR has no log filter, so it is read through FastNEAR's transaction index: the history of the
 accounts we own, then those transactions whole. A shared contract — the Wormhole core, Omni's
@@ -225,7 +231,7 @@ cold-start artifact rather than a running concern.
 ## Transfers (the transfers app)
 
 One list for everything Hydration moves, whichever rail carries it, and one detail page per
-transfer. `/api/transfers` unions three sources into one shape — time, type, both ends, amount, fee,
+transfer. `/api/transfers` unions four sources into one shape — time, type, both ends, amount, fee,
 status — and `/api/transfers/:id` returns that view beside the rail's own row.
 
 - **NTT** — `ntt_transfers`, read as ingest wrote it: WETH (Ethereum), NEAR and ZEC (the NEAR hub).
@@ -243,9 +249,34 @@ status — and `/api/transfers/:id` returns that view beside the rail's own row.
     derived account's history for the connector's `generate_btc_pending_info` (the payout txid), and
     Blockchair for the payout's block, once a minute.
 - **Basejump** — `basejump_transfers`, the fast path out of the landing pool.
+- **PSM** — `psm_transfers`, the HOLLAR PSM, one row per Wormhole message, by `kind`:
+  - A **deposit** starts at the vault's `Deposited` and ends at the facilitator's `Minted` on
+    Hydration — or at `MintQueued`, then `PendingMintFlushed` or `PendingMintCancelled`.
+  - A **redemption** starts at the facilitator's `RedeemInitiated` and ends at the vault's `Claimed`,
+    after `RedeemCredited` booked it into the payout queue; or it is retired unpaid
+    (`CreditUnpayable`), cancelled out of the queue (`RedemptionCancelled`), returned before it is
+    booked (`RedeemReturned`), or parked (`Disputed`). `unpayable` is the last a row says: the
+    vault pays retired credits out of one balance per recipient (`UnpayableClaimed`), which names
+    no credit and is not followed.
+  - What a cancel or a return sends back the other way is not followed as a transfer. Its
+    delivery is kept under its message's key, so a credit still holds its queue slot, but it has
+    no origin row, so it stays out of the list.
+  - A row is keyed by the contract that published its message and the sequence there. The
+    publishing event names that sequence; a delivery's event names none, so ingest reads the
+    message off the delivering transaction — a direct `receiveMessage(vaa)` call — and hands its
+    id to the leg (`vaa: true` on the watch entry). Both ends compute the same key, so either
+    chain may be read first. A delivery made any other way — through another contract, or on
+    Hydration as a substrate call — carries no message ingest can read, and its transfer stays
+    pending: a queued mint, a credit, a return or a dispute is kept as an orphan, a mint is dropped.
+  - A payment names no queue slot: the queue pays strictly head first, so it settles the lowest
+    slot still queued, which is why every credit is stored, matched or not.
+  - Amounts are USDC units both ways; a redemption lists the HOLLAR burned, at par.
+  - A row takes one way out, so its `state` is its stage.
 
 Stages: NTT `published → received → redeemed | queued`; a deposit `deposited → published →
-redeemed`; a withdrawal `requested → received → signed → withdrawn → confirmed`.
+redeemed`; a withdrawal `requested → received → signed → withdrawn → confirmed`; a PSM deposit
+`initiated → queued → minted | cancelled`; a PSM redemption `initiated → credited → claimed |
+unpayable | cancelled`, or `returned`, or `disputed`.
 
 ## Intents v2 (the intents-v2 app)
 

@@ -9,6 +9,7 @@ import { watchBlockNumber } from "viem/actions";
 
 import { liveIntervalMs } from "../../config";
 import { applyRewinds, insertEvents, loadCursor, saveCursor, type RawEvent } from "../../db";
+import { deliveredVaa } from "../../ingest/vaa";
 import log from "../../logger";
 import type { Watch } from "../../types";
 import { BoundedQueue } from "../../utils";
@@ -30,6 +31,9 @@ interface RawLog {
 }
 
 type Chunk = { endBlock: bigint; logs: RawLog[] };
+
+/** A transaction, as far as it is read. */
+type Tx = { from: string; to: string | null; input: string };
 
 /**
  * Backfills and live-tails an EVM chain. Over a websocket, new heads arrive by subscription and
@@ -199,34 +203,44 @@ export class EvmWatcher {
     await Promise.all([fetcher(), writer()]);
   }
 
-  /** Attach block timestamps, and senders where the watch asks for them, then store the batch. */
+  /**
+   * Attach block timestamps, and senders and delivered messages where the watch asks for them, then
+   * store the batch.
+   */
   private async write(w: Watch, logs: RawLog[]): Promise<number> {
     if (logs.length === 0) return 0;
-    const [times, senders] = await Promise.all([
+    const hashes = logs.map((l) => l.transactionHash);
+    const [times, txs] = await Promise.all([
       this.blockTimes(logs.map((l) => BigInt(l.blockNumber))),
-      w.sender ? this.senders(logs.map((l) => l.transactionHash)) : undefined,
+      w.sender || w.vaa ? this.transactions(hashes, !!w.vaa) : undefined,
     ]);
-    const events: RawEvent[] = logs.map((l) => ({
-      txHash: l.transactionHash,
-      logIndex: Number(BigInt(l.logIndex)),
-      address: l.address,
-      blockNumber: BigInt(l.blockNumber),
-      blockTimestamp: times.get(BigInt(l.blockNumber)) ?? 0,
-      topics: l.topics,
-      data: l.data,
-      sender: senders?.get(l.transactionHash),
-    }));
+    const events: RawEvent[] = logs.map((l) => {
+      const tx = txs?.get(l.transactionHash);
+      return {
+        txHash: l.transactionHash,
+        logIndex: Number(BigInt(l.logIndex)),
+        address: l.address,
+        blockNumber: BigInt(l.blockNumber),
+        blockTimestamp: times.get(BigInt(l.blockNumber)) ?? 0,
+        topics: l.topics,
+        data: l.data,
+        sender: w.sender ? tx?.from : undefined,
+        vaa: (w.vaa && tx && deliveredVaa(tx, l.address)) || undefined,
+      };
+    });
     return insertEvents(this.cfg.name, events);
   }
 
   /**
-   * Who sent each transaction. Only for watches that ask, and only for transactions that already
-   * produced a log we index, so this never walks a chain.
+   * Each transaction, for who sent it and what it was called with. Only for watches that ask, and
+   * only for transactions that already produced a log we index, so this never walks a chain.
    *
    * @param hashes Transaction hashes, with duplicates.
+   * @param required Whether a transaction the node does not return fails the batch. A delivered
+   *   message left unread would stay unread, so a node lagging its own logs is retried instead.
    */
-  private async senders(hashes: `0x${string}`[]): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+  private async transactions(hashes: `0x${string}`[], required: boolean): Promise<Map<string, Tx>> {
+    const out = new Map<string, Tx>();
     const uniq = [...new Set(hashes)];
     for (let i = 0; i < uniq.length; i += this.cfg.concurrency) {
       const slice = uniq.slice(i, i + this.cfg.concurrency);
@@ -236,11 +250,12 @@ export class EvmWatcher {
             this.client.request({
               method: "eth_getTransactionByHash",
               params: [h],
-            }) as Promise<{ from: string } | null>,
+            }) as Promise<Tx | null>,
         ),
       );
       txs.forEach((tx, j) => {
-        if (tx) out.set(slice[j], tx.from.toLowerCase());
+        if (tx) out.set(slice[j], tx);
+        else if (required) throw new Error(`transaction ${slice[j]}: not found`);
       });
     }
     return out;
