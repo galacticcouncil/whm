@@ -296,7 +296,7 @@ async function main(): Promise<void> {
       }
     };
 
-    await wire(receiver, RECEIVER.abi, "setAuthorizedEmitter", [
+    await wire(receiver, RECEIVER.abi, "setSourceEmitter", [
       BASE_CHAIN_ID,
       pad(SOURCE_BASEJUMP, { size: 32 }),
     ]);

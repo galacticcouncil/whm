@@ -39,7 +39,8 @@ a moment when users can send EURC on Base while the Hydration end cannot pay the
 2. **Verify the deployment**: emitter `landing()` = 0 (disarmed), `nttManagerFor(Base EURC)` =
    `0xD1dc…d89a`, `quoteFee(Base EURC)` = 100,000 (0.1 EURC), `CONSISTENCY_LEVEL()` = 201 (safe),
    owner = the Base TC Safe; receiver
-   `landing()` = the landing, `authorizedEmitters(30)` = the emitter, owner = the emergency admin.
+   `landing()` = the landing, `sourceChain()` = 30, `sourceEmitter()` = `authorizedEmitters(30)` = the
+   emitter (bound for good by step 006), owner = the emergency admin.
 3. **Fill the relayer route**: in `agents/relayer/src/apps/basejump/routes.ts`, set the Base entry's
    `sourceEmitter` (001 `proxyAddress`) and `receiver` (005 `proxyAddress`). Merge, build, deploy the
    `basejump` app. Its startup log lists `base` among the relayed routes.

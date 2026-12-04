@@ -101,9 +101,25 @@ the fast-path publish are both paid from it.
 
 ### Receiver — `completeTransfer(vaa)`
 
-`parseAndVerifyVM` → replay check → `authorizedEmitters[sourceChain]` → decode `TransferPayload` →
-`IBasejumpLanding.transfer(sourceAsset, amount, recipient)`, all in one transaction. `data` is not
-forwarded.
+`parseAndVerifyVM` → replay check on the VAA hash → `authorizedEmitters[sourceChain]` → source pin
+(the bound `sourceChain` and `sourceEmitter`, nothing else) → replay check on (sequence, payload hash) →
+decode `TransferPayload` → `IBasejumpLanding.transfer(sourceAsset, amount, recipient)`, all in one
+transaction. `data` is not forwarded.
+
+The pin is bound once by `setSourceEmitter(chain, emitter)` (owner, nonzero emitter, nonzero chain,
+event `SourceEmitterSet`) and no call changes it afterwards. Until it is bound the receiver refuses
+every VAA (`SourceEmitterNotSet`). The inherited `setAuthorizedEmitter` is still callable by the owner
+(the shared `MessageReceiver` declares it non-virtual), but it cannot open a second source: a VAA from
+any pair other than the bound one reverts `UnexpectedEmitter`. Rewriting the bound chain's entry stops
+delivery (the inherited check then refuses the real emitter) and opens nothing. Only an upgrade can
+change the source.
+
+The second replay key exists because the VAA hash covers the envelope: a source-chain reorg that
+re-includes the same transfer yields a second VAA with the same sequence and payload but a new
+timestamp, which the hash key alone would pay again. It is keyed on the payload as well as the
+sequence, as the PSM facilitator does, so a reorg that swaps two messages' sequences does not refuse
+the honest one (`MessageAlreadyProcessed(sequence)`). Messages delivered before the upgrade that
+added it are recorded by hash only; they are final on the source chain.
 
 ### Landing — `transfer(sourceAsset, amount, recipient)`
 
@@ -148,7 +164,8 @@ The fast-path message is `abi.encode(TransferPayload)`:
 | `landing` | `BasejumpReceiver` | landing pool on *this* chain (bytes32) |
 
 Setters are `onlyOwner`: `setLanding`, `setNttManager`, `setAssetFee` on the emitter; `setLanding`
-and `setAuthorizedEmitter` on the receiver. The landing has `setAuthorizedBridge`, `setDestAsset`,
+and the set-once `setSourceEmitter` on the receiver (plus the inherited `setAuthorizedEmitter`, which
+can stop delivery but not open a source; see the receiver section). The landing has `setAuthorizedBridge`, `setDestAsset`,
 and `withdraw`.
 
 The destination chain id is the constant `DEST_CHAIN_ID = HydrationConsts.WORMHOLE_CHAIN_ID` (73),
@@ -178,7 +195,9 @@ per-token.
    fails it parks with `parkPending()`, and it alerts each parked entry it reads back from
    `parkedTransfers`. Nothing calls `fulfillParked()` automatically: a parked payout needs a human.
    Alarm also on a `TransferParked` event.
-6. **Corridor isolation.** The receiver authorizes exactly one emitter per source chain.
+6. **Corridor isolation.** The receiver accepts exactly one (chain, emitter) pair, bound once, and
+   refuses a zero emitter. Pinned by `BasejumpReceiverTest`; the live upgrade by
+   `BasejumpReceiverUpgradeTest` and the fork suite `BasejumpReceiverForkTest`.
 
 ## Configuration
 
@@ -245,6 +264,15 @@ the pool balance, routes, authorizations and queue carry over. Vet it with
 `_probeBasejumpLandingUpgrade.ts --impl <address>`, which enacts the TC motion on a fork and
 replays the real VAAs waiting on the corridor. The `basejump` relayer can run before the motion
 enacts — its retry budget spans days — but a VAA that exhausts it needs a manual replay.
+
+**The receiver deployed before the source pin is brought up to it** with
+[`basejump-receiver-upgrade`](../../migrations/definitions/basejump-receiver-upgrade/): it checks that
+the live receiver authorizes the expected emitter for chain 2 and is not yet bound, deploys the pinned
+`BasejumpReceiver` implementation and records one call for the TC,
+`upgradeToAndCall(impl, setSourceEmitter(2, emitter))`. Binding inside the upgrade matters: the
+pinned code delivers nothing until it is bound. Storage is append-only (slots 0-4 unchanged, 5-7
+new). `BasejumpReceiverForkTest` enacts that call on a fork of live Hydration and replays real VAAs
+through it.
 
 **The authorization in step 3 is the go-live switch.** Until it lands, a delivered VAA reverts at
 `onlyAuthorizedBridge`, `processedVaas[hash]` rolls back, and the relay retries — so steps 1–2 are

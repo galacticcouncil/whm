@@ -196,8 +196,10 @@ const RECEIVER_ABI = parseAbi([
   "function owner() view returns (address)",
   "function landing() view returns (bytes32)",
   "function authorizedEmitters(uint16) view returns (bytes32)",
+  "function sourceChain() view returns (uint16)",
+  "function sourceEmitter() view returns (bytes32)",
   "function processedVaas(bytes32) view returns (bool)",
-  "function setAuthorizedEmitter(uint16,bytes32)",
+  "function setSourceEmitter(uint16,bytes32)",
   "function setLanding(bytes32)",
   "function setOwner(address)",
   "function completeTransfer(bytes)",
@@ -413,7 +415,7 @@ async function main(): Promise<void> {
     let emitter: Hex;
     if (RECEIVER_OVERRIDE) {
       receiver = getAddress(RECEIVER_OVERRIDE);
-      emitter = await readReceiver<Hex>(receiver, "authorizedEmitters", [BASE_WORMHOLE_ID]);
+      emitter = await readReceiver<Hex>(receiver, "sourceEmitter");
       console.log(`   live receiver ${receiver}`);
     } else {
       // Steps 005-008 of basejump-base, on the fork: impl, proxy + initialize(core), emitter for
@@ -428,7 +430,7 @@ async function main(): Promise<void> {
       receiver = proxy.address;
       emitter = pad(FORK_BASE_EMITTER, { size: 32 });
       const wire = [
-        encodeFunctionData({ abi: RECEIVER_ABI, functionName: "setAuthorizedEmitter", args: [BASE_WORMHOLE_ID, emitter] }),
+        encodeFunctionData({ abi: RECEIVER_ABI, functionName: "setSourceEmitter", args: [BASE_WORMHOLE_ID, emitter] }),
         encodeFunctionData({ abi: RECEIVER_ABI, functionName: "setLanding", args: [pad(LANDING, { size: 32 })] }),
         encodeFunctionData({ abi: RECEIVER_ABI, functionName: "setOwner", args: [EMERGENCY_ADMIN] }),
       ];
@@ -448,7 +450,13 @@ async function main(): Promise<void> {
       "receiver points at the landing (invariant 1, Hydration side)",
       (await readReceiver<Hex>(receiver, "landing")).toLowerCase() === pad(LANDING, { size: 32 }).toLowerCase(),
     );
-    record("receiver authorizes a chain-30 emitter", BigInt(emitter) !== 0n, emitter);
+    record("receiver bound to a chain-30 emitter", BigInt(emitter) !== 0n, emitter);
+    record(
+      "receiver accepts chain 30 only, and its inherited mapping agrees",
+      Number(await readReceiver<number>(receiver, "sourceChain")) === BASE_WORMHOLE_ID &&
+        (await readReceiver<Hex>(receiver, "authorizedEmitters", [BASE_WORMHOLE_ID])).toLowerCase() ===
+          emitter.toLowerCase(),
+    );
 
     // ── before ──
     const members = (await retry("TC members", () => api.query.TechnicalCommittee.Members.getValue())) as unknown[];
