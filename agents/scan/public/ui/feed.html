@@ -29,6 +29,7 @@
         agoLong,
         at,
         chainBadge,
+        checkOf,
         coefficientOf,
         discounted,
         dl,
@@ -75,10 +76,25 @@
           ? `<a class="hash" href="https://wormholescan.io/#/tx/${esc(u.vaa_id)}" target="_blank" rel="noreferrer" title="${esc(u.vaa_id)}">#${esc(u.sequence)}</a>`
           : dim;
 
+      /**
+       * The gate's card: the band, what the check feed answers now, and how far the oracle's value
+       * sits from it — so a push about to be refused shows before it is.
+       */
+      function checkCard(f, latest) {
+        const c = f.check;
+        if (!c) return "";
+        const held = latest && f.coefficient ? discounted(latest.value, f.coefficient) : latest?.value;
+        const bps = held && c.price ? Number(((BigInt(held) - BigInt(c.price)) * 10000n) / BigInt(c.price)) : null;
+        const off = bps === null ? "" : ` · value ${bps >= 0 ? "+" : ""}${bps} bps`;
+        return `<div class="stat-card"><span class="k">Check</span><span class="v">±${(c.bps / 100).toLocaleString("en-US")}%</span>
+          <span class="s">${c.price ? `check ${esc(fmt(c.price, f))}` : "check feed not answering"}${off}</span></div>`;
+      }
+
       /** The page's frame: who the feed is, what it says now, and where it comes from and goes. */
       function frame(f) {
         // What the oracle holds: the last value its receiver wrote, and when.
         const latest = f.delivered;
+        const gated = f.source === "dia";
         const unit = f.kind === "rate" ? ` <span class="dim">${esc(f.unit)}</span>` : "";
         document.title = `${f.symbol} · Hydration scan`;
         main.innerHTML = `
@@ -99,15 +115,25 @@
               <span class="s">${latest ? esc(at(latest.deliveredAt)) : "nothing written to the oracle yet"}</span></div>
             <div class="stat-card"><span class="k">Updates</span><span class="v">${f.updates24h} · 24H</span>
               <span class="s">written to the oracle · ${f.published24h} published</span></div>
+            ${checkCard(f, latest)}
           </div>
           <div class="detail-card">
-            <div class="panel-head"><span class="t">Relay</span></div>
+            <div class="panel-head"><span class="t">${gated ? "Gate" : "Relay"}</span></div>
             ${dl([
               ["Reads", esc(f.reads)],
-              ["Emitter", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
-              ["Receiver", `${chainBadge(f.receiver.chain)}${addrLink(f.receiver.address, f.receiver.chain)}`],
-              ["Oracle", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
-              ["Asset id", `<span class="mono">${esc(f.assetId)}</span>`],
+              ...(gated
+                ? [
+                    ["DIA oracle", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
+                    ["Key", `<span class="mono">${esc(f.dia)}</span>`],
+                    ["Gate", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
+                  ]
+                : [
+                    ["Emitter", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
+                    ["Receiver", `${chainBadge(f.receiver.chain)}${addrLink(f.receiver.address, f.receiver.chain)}`],
+                    ["Oracle", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
+                    ["Asset id", `<span class="mono">${esc(f.assetId)}</span>`],
+                  ]),
+              ...(f.check ? [["Check feed", `${chainBadge("hydration")}${addrLink(f.check.feed, "hydration")}`]] : []),
             ])}
           </div>
           <div class="pf-card">
@@ -179,6 +205,7 @@
           return;
         }
         if (f.discounted) f.coefficient = await coefficientOf(f.oracle);
+        if (f.receiver.chain === "hydration") f.check = await checkOf(f.oracle);
         feed = f;
         frame(f);
         await Promise.all([drawChart(), drawUpdates()]);

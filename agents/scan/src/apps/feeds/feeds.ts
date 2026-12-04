@@ -1,14 +1,21 @@
-import { ORACLE, ORACLE_ROUTES } from "../../deployments";
+import { keccak256, toBytes } from "viem";
+
+import { DIA, ORACLE, ORACLE_ROUTES } from "../../deployments";
 
 /** One relayed oracle: what it is, where it comes from, and what it writes on arrival. */
 export interface Feed {
   /** What a page addresses it by. */
   id: string;
   symbol: string;
-  /** As the payload carries it — `keccak256(symbol)` from an EVM emitter, a mint from Solana's. */
+  /**
+   * As the payload carries it — `keccak256(symbol)` from an EVM emitter, a mint from Solana's;
+   * `keccak256(key)` for a DIA key.
+   */
   assetId: `0x${string}`;
-  /** The chain its emitter runs on — a key of `ORACLE`. */
-  source: keyof typeof ORACLE;
+  /** The chain its emitter runs on — a key of `ORACLE` — or `dia`, DIA's oracles on Hydration. */
+  source: keyof typeof ORACLE | "dia";
+  /** A DIA feed's key, as its `OracleUpdate` names it. */
+  dia?: keyof typeof DIA;
   /** A second receiver's route on that emitter — a key of `ORACLE_ROUTES` — when not the relay's own. */
   route?: keyof typeof ORACLE_ROUTES;
   /** A price is in USD; a rate is in the underlying it converts to. */
@@ -16,7 +23,7 @@ export interface Feed {
   unit: string;
   /** What the emitter reads, in a few words. */
   reads: string;
-  /** The oracle its receiver writes. */
+  /** The oracle its receiver writes — a DIA feed's `GatedOracle`. */
   oracle: string;
   /** The oracle stores the value × its `coefficient()`, which the pages read live. */
   discounted?: boolean;
@@ -28,7 +35,7 @@ export interface Feed {
  * Every feed the relays carry, from deployments/prod/oracle-relay-<chain>.json — the asset ids its
  * `register-*@emitter` steps bound, and the oracle its latest `set-*@receiver` step pointed at.
  */
-export const FEEDS: Feed[] = [
+const RELAYED: Feed[] = [
   {
     id: "wsteth",
     symbol: "wstETH",
@@ -120,6 +127,46 @@ export const FEEDS: Feed[] = [
     icon: 0,
   },
 ];
+
+/**
+ * A DIA key's feed: published by DIA's updater on Hydration, written by its `GatedOracle` when a poke
+ * finds the round newer and within the band.
+ *
+ * @param symbol As the pages show it.
+ * @param key The DIA key.
+ * @param icon Hydration asset id.
+ */
+const dia = (symbol: string, key: keyof typeof DIA, icon: number): Feed => ({
+  id: `dia-${symbol.toLowerCase()}`,
+  symbol,
+  assetId: keccak256(toBytes(key)),
+  source: "dia",
+  dia: key,
+  kind: "price",
+  unit: "USD",
+  reads: `DIA ${key}, gated by a Hydration EMA`,
+  oracle: DIA[key].gate,
+  icon,
+});
+
+/** The DIA keys the money market prices by; a feed shows once its gate is deployed. */
+export const DIA_FEEDS: Feed[] = [
+  dia("USDC", "USDC/USD", 22),
+  dia("USDT", "USDT/USD", 10),
+  dia("WBTC", "WBTC/USD", 19),
+  dia("DOT", "DOT/USD", 5),
+  dia("tBTC", "tBTC/USD", 1_000_765),
+  dia("ETH", "ETH/USD", 34),
+  dia("PAXG", "PAXG/USD", 39),
+  dia("SOL", "SOL/USD", 1_000_752),
+  dia("EUR", "EUR/USD", 44),
+  dia("HYPE", "HYPE/USD", 1_001_355),
+  dia("ZEC", "ZEC/USD", 1_001_357),
+  dia("NEAR", "NEAR/USD", 1_001_358),
+];
+
+/** Every feed the pages show: the relays', and each DIA key whose gate is deployed. */
+export const FEEDS: Feed[] = [...RELAYED, ...DIA_FEEDS.filter((f) => f.oracle)];
 
 /**
  * A feed by its page id.
