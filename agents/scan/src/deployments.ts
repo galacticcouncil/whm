@@ -294,3 +294,24 @@ export const ORACLE_ROUTES = {
     receiver: { chain: "hydration", address: "0x75f0bc5d807d13073e3f555f0aaf83b538d2b432" },
   },
 } as const;
+
+/**
+ * DIA's oracles on Hydration, by the keys the money market reads: its updater writes each value
+ * straight to the contract, `OracleUpdate(key, value, timestamp)`, no bridge. Each key's
+ * `GatedOracle` (money-market `contracts/GatedOracle.sol`) copies a round only when it is newer and
+ * within its band of a Hydration EMA — blank until deployed, and a feed shows from then.
+ */
+export const DIA = {
+  "USDC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "" },
+  "USDT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "" },
+  "WBTC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "" },
+  "DOT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "" },
+  "tBTC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "ETH/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "PAXG/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "SOL/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "EUR/USD": { oracle: "0xbf727e7a9104844653e2d2661849236de0ab1787", gate: "" },
+  "HYPE/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "ZEC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+  "NEAR/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "" },
+} satisfies Record<string, { oracle: string; gate: string }>;

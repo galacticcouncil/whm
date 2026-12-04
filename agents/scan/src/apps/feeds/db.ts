@@ -5,6 +5,9 @@ import type { Feed } from "./feeds";
 /** A receiver refuses an update older than this — `OracleReceiver.maxPriceAge`, never changed. */
 const MAX_AGE_S = 300;
 
+/** How long the gate keeper may take to poke a DIA round — it polls every 30 s. */
+const KEEPER_S = 120;
+
 /** Points a full chart is thinned to, and a card's sparkline. */
 const CHART_POINTS = 500;
 const SPARK_POINTS = 60;
@@ -42,9 +45,16 @@ export async function prune(): Promise<number> {
 
 /**
  * Where an update stands. A publish the receiver never wrote is pending while it could still land,
- * and expired once the receiver would refuse it.
+ * and expired once the receiver would refuse it. A DIA round its gate never wrote was superseded
+ * when DIA wrote again before the keeper could poke it, and refused once the keeper had the time —
+ * which takes `next_time`, the feed's next round.
  */
 const STATUS = `CASE WHEN state = 'delivered' THEN 'delivered'
+                     WHEN source_chain = 'dia' AND next_time - vaa_time < ${KEEPER_S} THEN 'superseded'
+                     WHEN source_chain = 'dia'
+                          AND (next_time IS NOT NULL
+                               OR vaa_time < EXTRACT(EPOCH FROM NOW())::bigint - ${KEEPER_S}) THEN 'refused'
+                     WHEN source_chain = 'dia' THEN 'pending'
                      WHEN vaa_time < EXTRACT(EPOCH FROM NOW())::bigint - ${MAX_AGE_S} THEN 'expired'
                      ELSE 'pending' END`;
 
@@ -193,8 +203,9 @@ export async function series(f: Feed, range: string) {
 export async function updatesOf(f: Feed, limit: number, offset: number) {
   const [rows, total] = await Promise.all([
     pool.query(
-      `SELECT *, ${STATUS} AS status FROM oracle_updates
-        WHERE asset_id = $1 AND source_chain = $2
+      `SELECT *, ${STATUS} AS status FROM (
+         SELECT *, LEAD(vaa_time) OVER (ORDER BY vaa_time) AS next_time FROM oracle_updates
+          WHERE asset_id = $1 AND source_chain = $2) u
         ORDER BY vaa_time DESC LIMIT $3 OFFSET $4`,
       [f.assetId, rowsOf(f), limit, offset],
     ),

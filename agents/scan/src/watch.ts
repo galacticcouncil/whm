@@ -6,6 +6,7 @@ import { CHAINS } from "./chains";
 import { PUBLISH } from "./chains/events";
 import {
   BASEJUMP,
+  DIA,
   INTENT,
   INTENT_V2,
   NTT,
@@ -71,6 +72,8 @@ const FROM = {
     utxoZec: 15_901_846n,
     /** IntentDispatcher's deploy. */
     intentsV2: 17_111_592n,
+    /** The GatedOracles' deploy, set with their addresses. */
+    gates: 0n,
   },
   ethereum: {
     ntt: FROM_CHAIN.ethereum,
@@ -319,6 +322,31 @@ const ORACLES: Watch[] = [
   })),
 ];
 
+/**
+ * DIA on Hydration: every write to the oracles the money market's adapters read — the flow keeps
+ * the keys it prices by — and each key's `GatedOracle` once deployed. A gate without its deploy
+ * block is refused, as an intents v2 contract is.
+ */
+function diaGates(): Watch[] {
+  const gates = Object.values(DIA)
+    .map((d) => d.gate)
+    .filter(Boolean);
+  if (gates.length && FROM.hydration.gates === 0n) {
+    throw new Error("gated-oracle: no deploy block in FROM.hydration.gates");
+  }
+  return [
+    {
+      chain: "hydration",
+      role: "dia-oracle",
+      from: FROM.hydration.oracles,
+      at: [...new Set(Object.values(DIA).map((d) => d.oracle))],
+    },
+    ...(gates.length
+      ? [{ chain: "hydration", role: "gated-oracle", from: FROM.hydration.gates, at: gates }]
+      : []),
+  ];
+}
+
 export const WATCH: Watch[] = [
   ...WORMHOLE,
   ...NTT_LEGS,
@@ -327,6 +355,7 @@ export const WATCH: Watch[] = [
   ...BASEJUMPS,
   ...UTXO_ZEC,
   ...ORACLES,
+  ...diaGates(),
 ].filter((w) => w.at.length > 0);
 
 /** The watch entries on chains this process has an endpoint for. */

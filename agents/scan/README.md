@@ -328,6 +328,14 @@ Hydration, Hydration into Robinhood (`ORACLE` in `deployments.ts`; feeds in
   feed nothing has been delivered to for a week is **dead** — once its destination is indexed that
   far, so a chain still backfilling does not kill every feed landing on it.
 - Postgres has no TTL, so the app prunes `oracle_updates` to the last 30 days, hourly.
+- DIA's feeds ride the same table under `dia` (`DIA` in `deployments.ts`): the updater's
+  `OracleUpdate` on the contract each money-market adapter reads is the publish, the key's
+  `GatedOracle` `Poked` the delivery, keyed by the DIA timestamp both carry. A gate copies a round
+  only when it is newer and within its band of a Hydration EMA, so a round never poked is
+  **refused** once the keeper has had two minutes, or **superseded** when DIA wrote again first. A
+  feed shows once its gate's address and `FROM.hydration.gates` are set.
 
 In the UI, `/feeds` is a card per feed — latest value, a week's sparkline — and `/feed/:id` its
-chart (24H, 7D, 30D) above every update published, delivered or not.
+chart (24H, 7D, 30D) above every update published, delivered or not. An oracle on Hydration with a
+check shows it live — `checkOracle()`, `checkPrice()`, `maxDiffBps()` — as its band and how far its
+value sits from the check.
