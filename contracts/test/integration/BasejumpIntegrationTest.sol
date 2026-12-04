@@ -160,7 +160,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
 
         // ── Receiver config: trust the source, deliver into the landing ──
         //    setLandingDest is deliberately NEVER called — outbound stays inert.
-        basejumpHydration.setAuthorizedEmitter(
+        basejumpHydration.setSourceEmitter(
             BASE_CHAIN_ID, BasejumpTestHelpers.addressToBytes32(address(basejumpBase))
         );
         basejumpHydration.setLanding(BasejumpTestHelpers.addressToBytes32(address(landing)));
