@@ -1,11 +1,11 @@
 import { pad } from "viem";
 
 import type { MigrationStep } from "./types";
-import { setAuthorizedEmitter } from "../../actions/basejump-receiver/setAuthorizedEmitter";
+import { setSourceEmitter } from "../../actions/basejump-receiver/setSourceEmitter";
 
 const step: MigrationStep = {
   name: "006-set-emitter@receiver",
-  description: "Authorize the Base emitter as fast-path source",
+  description: "Bind the Base emitter as the receiver's one fast-path source (set once)",
   action: async (ctx) => {
     const required = (k: string) => {
       if (!ctx.env[k]) throw new Error(`Missing ${k}`);
@@ -16,7 +16,7 @@ const step: MigrationStep = {
     // env-copied address could authorize one that does not exist on this context.
     const sourceEmitter = ctx.outputs["001-deploy-emitter"].proxyAddress;
 
-    return await setAuthorizedEmitter({
+    return await setSourceEmitter({
       ...ctx.wallet.hydration,
       receiverAddress: ctx.outputs["005-deploy-receiver"].proxyAddress as `0x${string}`,
       emitterChain: Number(required("WORMHOLE_ID_BASE")),
