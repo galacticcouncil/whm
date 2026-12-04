@@ -73,13 +73,18 @@ export class Incidents {
     const stored: Stored = { id, reason, at: now, token };
     await this.o.redis.set(this.key(id), JSON.stringify(stored));
     await this.o.redis.sadd(this.index, id);
-    const url = this.o.publicUrl && `${this.o.publicUrl.replace(/\/$/, "")}/reprocess/${encodeURIComponent(id)}?token=${token}`;
+    const url =
+      this.o.publicUrl &&
+      `${this.o.publicUrl.replace(/\/$/, "")}/reprocess/${encodeURIComponent(id)}?token=${token}`;
     this.o.alerter.alert(`incident:${id}`, String(now), {
       component: this.o.app,
       action: "stopped",
       level: "error",
       details: summary(reason),
-      fields: [...fields, ["Reprocess", url ? link("once ↗", url) : "no link — the bot has no PUBLIC_URL"]],
+      fields: [
+        ...fields,
+        ["Reprocess", url ? link("once ↗", url) : "no link — the bot has no PUBLIC_URL"],
+      ],
     });
   }
 
@@ -124,7 +129,9 @@ export class Incidents {
     await this.o.redis.del(this.key(id));
     await this.o.redis.srem(this.index, id);
     this.o.alerter.clear(`incident:${id}`);
-    (this.o.log ?? console).warn(`[${this.o.app}] ${id} reprocessed — the next pass tries once more`);
+    (this.o.log ?? console).warn(
+      `[${this.o.app}] ${id} reprocessed — the next pass tries once more`,
+    );
     return "ok";
   }
 }
