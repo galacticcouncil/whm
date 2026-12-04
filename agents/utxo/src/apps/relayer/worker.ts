@@ -12,6 +12,7 @@ import type { Deriver, Params } from "../../near/derive";
 
 import { alerts, incidentFields } from "./alerts";
 import { BALANCE_FLOOR, PASS_ALERT_MS, RELAY_ATTEMPTS, RELAY_RETRY_MS } from "./config";
+import { covered } from "./covered";
 import { Refused } from "./types";
 import type { Store, Withdrawal } from "./store";
 import { balanceOf, ensureAccount, relay, signWithdraw } from "./withdraw";
@@ -24,7 +25,8 @@ export interface WithdrawWorkerCfg {
 /**
  * Sees every open withdrawal through. A pass reads `A`'s balance; at or above the connector's
  * minimum — `ntt-near` has completed the settlement — the contract signs a withdrawal of the whole
- * balance, and the relayer relays it. The record closes once the balance has left.
+ * balance, and the relayer relays it. Once the balance has left, the records it paid close — those
+ * whose credits it held (`covered`); a request to the same address still in flight stays open.
  *
  * The signature costs the relaying account before the step that can fail, so the relayer tries once:
  * a sign that fails, a relay still failing after a few resends of the same delegate, or a balance
@@ -91,8 +93,8 @@ export class WithdrawWorker {
   }
 
   /**
-   * One chain's open records. Records of one `A` go out together: the contract withdraws the whole
-   * balance.
+   * One chain's open records, by `A`: the contract withdraws `A`'s whole balance, whichever of its
+   * records that covers.
    *
    * @param deriver The chain's deriver — its chain and contract params.
    * @param open Its open records.
@@ -118,7 +120,8 @@ export class WithdrawWorker {
   }
 
   /**
-   * Withdraw `A`'s whole balance once it has arrived, and close the records it covers.
+   * Withdraw `A`'s whole balance once it reaches the connector's minimum, and close the records it
+   * covers.
    *
    * @param deriver The chain's deriver.
    * @param account `A`.
@@ -156,8 +159,14 @@ export class WithdrawWorker {
       // A failed receipt anywhere refunds `A`; only a balance that left means the connector has it.
       const left = await balanceOf(this.provider, params.token, account);
       if (left >= min) throw new Refused(`relay ${tx} left ${left} in ${account}`);
-      for (const w of records) await this.store.withdrawn(w, tx);
+      const paid = covered(records, held);
+      for (const w of paid) await this.store.withdrawn(w, tx);
       log.info(`[${chain.name} ${account}] ${held} -> ${records[0].address}: ${tx}`);
+      const unmatched = held - paid.reduce((sum, w) => sum + BigInt(w.amount), 0n);
+      if (unmatched > 0n) log.warn(`[${chain.name} ${account}] ${unmatched} of ${held} matched no record`);
+      if (paid.length < records.length) {
+        log.info(`[${chain.name} ${account}] ${records.length - paid.length} record(s) still wait for their credit`);
+      }
     } catch (e) {
       await this.incidents.open(
         account,
