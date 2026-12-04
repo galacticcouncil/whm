@@ -29,10 +29,14 @@ export async function spawn(spec: ChainSpec): Promise<Network> {
     ...(process.env.CHOPSTICKS_DB ? { db: process.env.CHOPSTICKS_DB } : {}),
     ...(process.env.CHOPSTICKS_BLOCK ? { block: Number(process.env.CHOPSTICKS_BLOCK) } : {}),
   };
+  // Opt-in runtime swap: CHOPSTICKS_WASM runs the fork on a local wasm (path or URL) instead of
+  // the on-chain `:code`, e.g. to test a patched runtime against live state.
+  const wasm = process.env.CHOPSTICKS_WASM ? { "wasm-override": process.env.CHOPSTICKS_WASM } : {};
   const { chain, addr, close } = await setupWithServer({
     endpoint: spec.endpoint,
     port: spec.port,
     ...cache,
+    ...wasm,
     // Skip signature verification — submit as any origin
     "mock-signature-host": true,
     "build-block-mode": BuildBlockMode.Manual,
