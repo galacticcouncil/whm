@@ -38,6 +38,7 @@
         eventLink,
         json,
         legCard,
+        listHref,
         live,
         refId,
         refLink,
@@ -349,7 +350,7 @@
         const cols = legs.length <= 4 ? legs.length : 3;
         document.title = `${title} · Hydration scan`;
         main.innerHTML = `
-          <div class="crumbs"><a href="/transfers">Transfers</a><span class="sep">/</span><span>${esc(title)}</span></div>
+          <div class="crumbs"><a href="${esc(listHref("/transfers"))}">Transfers</a><span class="sep">/</span><span>${esc(title)}</span></div>
           <h1 class="page-title">${esc(title)}
             <span class="sub">${chainBadge(v.from_chain)}<span class="dim">→</span>${chainBadge(v.to_chain)}</span>
             ${statusBadge(v.status, { title: v.stage })}
