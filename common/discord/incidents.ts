@@ -153,14 +153,14 @@ export function summary(reason: string): string {
 
 /**
  * The page an alert links to. Opening it changes nothing — Discord fetches links to preview them —
- * its button posts the token.
+ * its button posts the token. The token never enters the HTML: the page reads it from its own URL
+ * when the button is pressed, so nothing a link carries can become markup or script.
  *
  * @param app The app.
  * @param id What failed.
- * @param token The token from the link.
  * @returns HTML.
  */
-export function reprocessPage(app: string, id: string, token: string): string {
+export function reprocessPage(app: string, id: string): string {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Reprocess</title>
 <body style="font:16px system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem">
@@ -170,7 +170,8 @@ export function reprocessPage(app: string, id: string, token: string): string {
 <script>
 document.getElementById("go").onclick = async (e) => {
   e.target.disabled = true;
-  const r = await fetch(location.pathname, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: ${JSON.stringify(token)} }) });
+  const token = new URLSearchParams(location.search).get("token") ?? "";
+  const r = await fetch(location.pathname, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
   document.getElementById("out").textContent = r.ok ? "Done — the next pass tries once more." : "Refused: " + (await r.text());
 };
 </script></body>`;
