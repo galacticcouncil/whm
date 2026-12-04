@@ -922,6 +922,43 @@ export function pager(page, pages) {
     <div class="btns">${btn(1, "«", "First")}${btn(page - 1, "‹", "Newer")}${nums.join("")}${btn(page + 1, "›", "Older")}${btn(pages, "»", "Last")}</div>`;
 }
 
+// ─── Lists ────────────────────────────────────────────────────
+
+/**
+ * A list row's link to its detail page: a real anchor stretched over the whole row, so the row opens
+ * like any link — in a new tab or window from the context menu, or with a middle or modified click.
+ * Links, buttons and hover titles inside the row sit above it.
+ *
+ * @param {string} href The detail page.
+ * @param {string} label Its accessible name, for the anchor has no text of its own.
+ * @returns {string} Goes inside the row's first cell.
+ */
+export const rowLink = (href, label) => `<a class="row-link" href="${esc(href)}" aria-label="${esc(label)}"></a>`;
+
+/**
+ * Keeps a list page's filters and page for this tab, so a detail page's breadcrumb leads back to
+ * the same view. Call after the list writes its state to the URL.
+ */
+export function rememberList() {
+  try {
+    sessionStorage.setItem(`list:${location.pathname}`, location.search);
+  } catch {}
+}
+
+/**
+ * A list page's address with the filters it last had in this tab.
+ *
+ * @param {string} path The list's path, e.g. `/transfers`.
+ * @returns {string}
+ */
+export function listHref(path) {
+  try {
+    return path + (sessionStorage.getItem(`list:${path}`) ?? "");
+  } catch {
+    return path;
+  }
+}
+
 // ─── Filters ──────────────────────────────────────────────────
 
 const CHEV = `<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;

@@ -69,6 +69,8 @@
         json,
         live,
         pager,
+        rememberList,
+        rowLink,
         pill,
         statusBadge,
         statusLabel,
@@ -119,6 +121,7 @@
         if (state.state.size) p.set("state", [...state.state].join(","));
         if (page > 1) p.set("page", page);
         history.replaceState(null, "", p.size ? `?${p}` : location.pathname);
+        rememberList();
         el("reset").hidden = !q && state.state.size === 0;
         toggle.count(state.state.size ? 1 : 0);
         return { q, states: [...state.state] };
@@ -175,7 +178,7 @@
             const href = `/v2/trade/${encodeURIComponent(r.auth_path)}`;
             const isNew = fresh && !shown.has(r.auth_path);
             return `<tr class="clickable${isNew ? " row-new" : ""}" data-href="${href}">
-              <td data-label="Time">${when(r.last_at)}</td>
+              <td data-label="Time">${rowLink(href, "Trade details")}${when(r.last_at)}</td>
               <td data-label="Type">${type(r)}</td>
               <td data-label="From">${end("hydration", r.caller)}</td>
               <td data-label="To">${end(destChain(r), r.recipient)}</td>
