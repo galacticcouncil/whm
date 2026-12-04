@@ -14,7 +14,7 @@ import type { MigrationConfig } from "./types";
  *   003 set the USDC NttManager @emitter
  *   004 set the USDC fee @emitter
  *   005 deploy BasejumpReceiver (UUPS proxy) on Hydration
- *   006 authorize the Ethereum emitter @receiver          <- go-live switch
+ *   006 bind the Ethereum emitter @receiver (set once)    <- go-live switch
  *   007 point the receiver at the landing
  *   008 transfer receiver ownership to the Hydration TC
  *   009 transfer emitter ownership to the Ethereum TC Safe
