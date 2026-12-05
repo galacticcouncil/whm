@@ -13,7 +13,7 @@ export interface PlanInput {
   eth: bigint;
   /** `A`'s destination asset. */
   dest: bigint;
-  /** The newest order of these terms published inside the price window, if any. */
+  /** The newest forwarded order of these terms published inside the price window, if any. */
   order?: { seq: string; amount: bigint; publishedAtMs: number };
   /** Orders this process has already filled. */
   filled: ReadonlySet<string>;
@@ -40,7 +40,7 @@ export type Action =
  * What to do next for one set of terms — the router's own rules, read off `A`'s balances, so a call
  * it would refuse is not sent.
  *
- * Before the deadline: swap when the newest order is still priced and its ETH has landed in `A`
+ * Before the deadline: swap when the newest forwarded order is still priced and its ETH has landed in `A`
  * (`A`'s whole ETH up to the fill cap — the only size the router accepts); deliver once the
  * destination balance reaches `minDelivery` and `minPayout`. After it: deliver from `minPayout`,
  * refund ETH from `minRefund`, and drop the terms once neither is left — output below `minPayout`

@@ -21,7 +21,7 @@ export interface WatchInput {
   eth: bigint;
   minRefund: bigint;
   maxOrderShortfallBps: bigint;
-  /** The newest order of the terms, if any. */
+  /** The newest forwarded order of the terms, if any. */
   order?: {
     seq: string;
     amount: bigint;
