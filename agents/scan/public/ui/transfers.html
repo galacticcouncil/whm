@@ -92,6 +92,7 @@
         withdraw: ["Withdraw", "var(--amber)"],
         intent: ["Intent", "var(--lavender)"],
         basejump: ["Basejump", "var(--sky)"],
+        psm: ["PSM", "var(--green)"],
       };
 
       // ─── State, mirrored in the URL so a filtered view can be shared ───
@@ -289,7 +290,7 @@
       skeleton();
       mountFilters().then(() =>
         live(
-          "ntt,utxo,utxo-signs,basejump",
+          "ntt,utxo,utxo-signs,basejump,psm",
           () => {
             if (page !== 1) return;
             clearTimeout(pending);
