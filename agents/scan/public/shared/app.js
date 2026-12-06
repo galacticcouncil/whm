@@ -733,6 +733,20 @@ export function tradeBadge(trade) {
 }
 
 /**
+ * An intents v2 order's state as people read it: its own stage, except a forwarded order never
+ * swapped itself, which shows what took its ETH — `swapped` when another order's swap sold it,
+ * `refunded` when a refund returned it.
+ *
+ * @param {{state: string, outcome?: {kind: "swept"|"refunded", seq?: string} | null}} order
+ * @returns The state.
+ */
+export function orderState(order) {
+  if (order.outcome?.kind === "refunded") return "refunded";
+  if (order.outcome?.kind === "swept") return "swapped";
+  return order.state;
+}
+
+/**
  * Where a transfer is, as the explorer's status badge: done green, in flight sky, held amber,
  * failed red. `compact` is the round icon-only form a list column uses.
  *
