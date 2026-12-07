@@ -54,12 +54,21 @@ test("a priced order is swapped before a delivery", () => {
   assert.equal(plan({ ...base, dest: 500n }).kind, "swap");
 });
 
-test("after the deadline: deliver any output, then refund, then drop", () => {
+test("after the deadline: deliver any output, then refund, then drop once the grace has passed", () => {
   const past = { ...base, nowMs: base.deadlineMs + 1, order: undefined };
+  const gone = { ...past, nowMs: base.deadlineMs + base.graceMs + 1 };
   assert.equal(plan({ ...past, dest: 1n }).kind, "deliver");
   assert.equal(plan({ ...past, dest: 0n, eth: 100n }).kind, "refund");
-  assert.equal(plan({ ...past, dest: 0n, eth: 99n }).kind, "drop");
-  assert.equal(plan({ ...past, dest: 0n, eth: 0n }).kind, "drop");
+  assert.equal(plan({ ...past, dest: 0n, eth: 99n }).kind, "wait");
+  assert.equal(plan({ ...gone, dest: 0n, eth: 99n }).kind, "drop");
+  assert.equal(plan({ ...gone, dest: 0n, eth: 0n }).kind, "drop");
+});
+
+test("an empty read just after the deadline does not drop a credit that lands on the next pass", () => {
+  const past = { ...base, nowMs: base.deadlineMs + 1, order: undefined, eth: 0n, dest: 0n };
+  assert.equal(plan(past).kind, "wait");
+  assert.equal(plan({ ...past, nowMs: past.nowMs + 60_000, eth: 1_000n }).kind, "refund");
+  assert.equal(plan({ ...past, nowMs: past.nowMs + 60_000, dest: 1n }).kind, "deliver");
 });
 
 /** Closed, the countdown just passed, a close VAA from scan; nothing priced. */
@@ -98,7 +107,8 @@ test("output below the route's minimum waits in A — before and after the deadl
   assert.equal(plan({ ...routed, dest: 999n }).kind, "wait");
   assert.equal(plan({ ...routed, dest: 1_000n }).kind, "deliver");
   const past = { ...routed, nowMs: base.deadlineMs + 1 };
-  assert.equal(plan({ ...past, dest: 999n }).kind, "drop");
+  assert.equal(plan({ ...past, dest: 999n }).kind, "wait");
+  assert.equal(plan({ ...past, nowMs: base.deadlineMs + base.graceMs + 1, dest: 999n }).kind, "drop");
   assert.equal(plan({ ...past, dest: 999n, eth: 100n }).kind, "refund");
   assert.equal(plan({ ...past, dest: 1_000n }).kind, "deliver");
 });

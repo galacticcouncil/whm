@@ -17,6 +17,17 @@ export const DESTINATIONS: Record<string, string> = {
 /** A NEAR account id: lowercase parts joined by `.`, 2 to 64 characters. */
 const ACCOUNT_ID = /^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/;
 
+/**
+ * Whether `id` is a NEAR account id — what the router requires of an intents recipient and of a
+ * wNEAR withdrawal's.
+ *
+ * @param id The recipient
+ * @returns Whether it parses as an account id
+ */
+export function isAccountId(id: string): boolean {
+  return ACCOUNT_ID.test(id);
+}
+
 /** The router's way out to a coin's own chain: `utxo_routes()`'s value. */
 export interface UtxoRoute {
   /** The withdraw contract — `A_utxo`'s predecessor. */
@@ -70,7 +81,7 @@ export async function checkRecipient(
   recipient: string,
 ): Promise<UtxoRoute | undefined> {
   if (kind !== 0) {
-    if (!ACCOUNT_ID.test(recipient)) throw new Error(`${recipient} is no NEAR account id`);
+    if (!isAccountId(recipient)) throw new Error(`${recipient} is no NEAR account id`);
     return undefined;
   }
   if (asset === WNEAR) {
