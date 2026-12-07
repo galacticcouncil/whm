@@ -30,6 +30,15 @@ export interface RelayFeeQuery {
   marginBps?: string;
 }
 
+/// What a v2 quote reads from its chain.
+export interface IntentsV2Quoter {
+  estimateGasV2(): Promise<GasEstimate>;
+  /// The latest base fee, wei.
+  baseFee(): Promise<bigint>;
+  /// The priority fee now, wei.
+  tip(): Promise<bigint>;
+}
+
 /// `GET /relay-fee` response. Amounts are decimal strings in wei.
 export interface RelayFeeQuote {
   chain: string;
@@ -41,11 +50,34 @@ export interface RelayFeeQuote {
   marginBps: string;
   /// The estimate's parts, so a caller can see why the number moved. Absent when `gasLimit` was
   /// overridden by the request, since then nothing was modelled.
-  gas?: {
-    intrinsic: string;
-    calldata: string;
-    execution: string;
-    signatures: number;
-    calldataBytes: number;
-  };
+  gas?: GasBreakdown;
+}
+
+/// `GET /v2/relay-fee` response, on Ethereum. Amounts are decimal strings in wei.
+export interface RelayFeeQuoteV2 {
+  feeRequested: string;
+  gasLimit: string;
+  /// The level plus the tip now.
+  gasPriceWei: string;
+  costNativeWei: string;
+  /// The shared margin (`@whm/common/relay`), the same on every v2 quote.
+  marginBps: string;
+  /// The base fee the quote is priced at: the 7-day clipped average, or the floor.
+  levelGasPriceWei: string;
+  /// The base fee now, for reference.
+  spotGasPriceWei: string;
+  basis: "average" | "floor";
+  /// Spot is above the spike factor × the level: the fee holds, but the first tranches may wait
+  /// until gas drops.
+  spike: boolean;
+  gas: GasBreakdown;
+}
+
+/// A modelled estimate's parts.
+export interface GasBreakdown {
+  intrinsic: string;
+  calldata: string;
+  execution: string;
+  signatures: number;
+  calldataBytes: number;
 }
