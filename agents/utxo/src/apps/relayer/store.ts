@@ -70,14 +70,20 @@ export class Store {
   }
 
   /**
-   * Add a record unless it is known — a rescan never resets one.
+   * Add a record unless it is known — a rescan never resets one. A known record still open is put
+   * back in the open set: a crash between the two writes leaves it out, and the replay that follows
+   * — the cursor only moves past a block once its records are added — repairs it.
    *
    * @param w The record.
    * @returns Whether it was added.
    */
   async add(w: Withdrawal): Promise<boolean> {
     const added = await this.redis.set(this.key(w), JSON.stringify(w), "NX");
-    if (!added) return false;
+    if (!added) {
+      const known = await this.redis.get(this.key(w));
+      if (known && (JSON.parse(known) as Withdrawal).state === "open") await this.redis.sadd(this.openKey(), this.id(w));
+      return false;
+    }
     if (w.state === "open") await this.redis.sadd(this.openKey(), this.id(w));
     else await this.redis.expire(this.key(w), CLOSED_TTL_S);
     return true;

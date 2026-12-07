@@ -4,7 +4,7 @@ import { APP_NAME, BALANCE_FLOOR } from "./config";
 import type { Withdrawal } from "./store";
 
 /** The alerts' component. */
-const COMPONENT = `utxo ${APP_NAME}`;
+const COMPONENT = APP_NAME;
 
 /** Each chain's base unit, and where its addresses are looked up — as scan links them. */
 const CHAIN_UNIT: Record<string, string> = { zcash: "zat", bitcoin: "sat" };
