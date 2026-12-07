@@ -832,6 +832,27 @@ fn withdrawals_need_a_route() {
     });
 }
 
+/// The route's prefix with a broken checksum: the withdraw contract would never sign for it, so the
+/// router neither swaps nor delivers — the ETH refunds after the deadline, or a settle returns it.
+#[test]
+fn an_address_the_withdraw_contract_rejects_never_routes() {
+    let c = routed();
+    let mut bad = sample();
+    bad.recipient = format!("{}b", &T_ADDR[..T_ADDR.len() - 1]);
+    assert!(bad.recipient.starts_with("t1") && bad.recipient != T_ADDR);
+    assert_eq!(c.utxo_route(&bad), None);
+    assert!(!c.is_deliverable(&bad));
+    panics_with("NotWithdrawable", || {
+        c.swap_terms(&terms_bytes(&bad));
+    });
+    panics_with("NotWithdrawable", || {
+        utxo_payout(&c, &bad, 2_000_000, ISSUED_0);
+    });
+    payout(&c, &bad, Payout::Refund, 10u128.pow(15), DEADLINE_MS + 1);
+    let plans = settle(&c, &bad, BALANCE, 2_000_000, SETTLES_MS);
+    assert_eq!((plans.len(), plans[0].info.action.as_str()), (1, "refund"));
+}
+
 /// Below the route's minimum the output waits in `A` — after the deadline too; a settle refunds only
 /// the ETH, and delivers once enough has landed.
 #[test]
@@ -891,6 +912,7 @@ fn route_refusals() {
         ("nep141:wrap.near", zec_route(), "UnsupportedToken"),
         ("nep245:v2_1.omni.hot.tg:56_1", zec_route(), "UnsupportedToken"),
         (ZEC, UtxoRoute { path_prefix: "".into(), ..zec_route() }, "InvalidPathPrefix"),
+        (ZEC, UtxoRoute { path_prefix: "zcash:v2:".into(), ..zec_route() }, "InvalidPathPrefix"),
         (ZEC, UtxoRoute { address_prefixes: vec![], ..zec_route() }, "InvalidAddressPrefixes"),
         (ZEC, UtxoRoute { address_prefixes: vec!["".into()], ..zec_route() }, "InvalidAddressPrefixes"),
         (ZEC, UtxoRoute { min_amount: U128(0), ..zec_route() }, "InvalidMinAmount"),
