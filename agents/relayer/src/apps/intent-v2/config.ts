@@ -36,7 +36,7 @@ export const RETRY_BASE_MS = 60_000;
 export const RETRY_MAX_MS = 70 * 60_000;
 
 /** A relay above an order's ceiling may cost at most this multiple of it. */
-export const MAX_COST_MULTIPLE = 3n;
+export const MAX_COST_MULTIPLE = 1n;
 
 /**
  * The margin pool's start: the part of the relayer's funding that relays at a loss may spend. Our
