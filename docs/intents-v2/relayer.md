@@ -4,18 +4,19 @@ Every order carries `maxRelayFee`, the ceiling: the most the Ethereum relayer ma
 `processOrder` ([spec.md §5](spec.md#5-ethereum--the-forwarder)). It is fixed when the order is built;
 a TWAP fixes it once, when the schedule is set up, for every tranche.
 
-The fee is a **fixed fee per tranche**: the quoter prices it from the week's gas, not the moment's,
-and our relayer always claims it whole. A tranche is relayed only while the fee covers its gas, so no
-relay runs at a loss; in a spike the tranche waits for gas to drop. The user knows the fee up front,
+The fee is a **ceiling per tranche**: the quoter prices it from the week's gas, not the moment's. A
+tranche is relayed only while the ceiling covers its gas, so no relay runs at a loss; in a spike the
+tranche waits for gas to drop. Our relayer claims the gas with a 30% margin, at most the ceiling, and
+the forwarder sends the rest on into the user's swap. The user knows the fee up front,
 and the SDK refuses orders that a spike could push past their deadline.
 
 | | |
 | --- | --- |
 | Ceiling | 7-day level base fee (floor 0.3 gwei) + tip, × v2 gas × 1.2 |
-| Relayer claims | always the whole ceiling |
+| Relayer claims | cost × 1.125 × 1.3, at most the ceiling |
 | Relays when | cost ≤ ceiling |
 | Otherwise | waits, re-checked every block |
-| User pays | the ceiling, whoever relays |
+| User pays | our claim; the whole ceiling to a relayer outside the exclusive window |
 
 ## Quoter (`agents/intent/src/apps/quoter`)
 
@@ -95,7 +96,18 @@ The one refusal is `503 { error: "gas history loading" }`, while the 7-day windo
 
 ### Claim
 
-`processOrder(vaa, maxRelayFee)` — always the whole ceiling.
+`processOrder(vaa, fee)` with `fee = min(ceiling, cost × BLOCK_RISE × (1 + RELAY_MARGIN))`
+(`claimOf`, `utils.ts`):
+
+- `cost` — the relay's measured gas × (latest base fee + tip), as below;
+- `BLOCK_RISE_BPS` 11,250 — the base fee rises at most 12.5% a block, so a relay landing a block
+  after the decision still covers its gas;
+- `RELAY_MARGIN_BPS` 3,000 — our margin.
+
+The forwarder pays the relayer `fee` and forwards `amount − fee` to the user's deposit, so what we do
+not claim buys destination asset. At 7 Dec gas (cost ≈ 0.000049 ETH, ceiling ≈ 0.000238) the claim is
+≈ 0.000072 and ≈ 0.000166 goes on to the user. Near the ceiling the claim is the ceiling and the
+margin shrinks towards zero.
 
 ### When to relay
 
@@ -152,9 +164,9 @@ it once on start.
 ## Exclusive window
 
 The forwarder gives authorized relayers `exclusiveWindow` from the VAA's time (an hour at deploy,
-owner-set up to a day). After it anyone may process the order and claim the whole ceiling. The user
-pays the ceiling either way, so an outside relayer costs the user nothing extra. Ours relays inside its
-hour unless an order waits, and then gas is too high for anyone to relay it at a profit.
+owner-set up to a day). After it anyone may process the order and claim the whole ceiling. Ours
+relays inside its hour unless an order waits, and then gas is too high for anyone to relay it at a
+profit.
 
 A tranche relayed late is not lost: it swaps until its order's price expires (`price_validity`, a
 day) or the terms' deadline, whichever is first; after that a later tranche sweeps its ETH

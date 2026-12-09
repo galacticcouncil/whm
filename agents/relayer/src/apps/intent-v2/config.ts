@@ -62,6 +62,18 @@ export const STATUS_HOUR_UTC = 8;
 /** Ethereum blocks in a day — the status's "last 24 h". */
 export const BLOCKS_PER_DAY = 7_200n;
 
+/**
+ * The most Ethereum's base fee rises in one block, bps of it: a claim priced at the latest block
+ * still covers a relay that lands in the next.
+ */
+export const BLOCK_RISE_BPS = 11_250n;
+
+/**
+ * Our margin on a relay's gas, bps. The forwarder sends whatever we do not claim of the ceiling on
+ * to the user's deposit, so the margin is what we earn, not the ceiling.
+ */
+export const RELAY_MARGIN_BPS = 3_000n;
+
 /** A relay's gas, for the status's cost figures — measured at 485–510k. */
 export const RELAY_GAS = 500_000n;
 

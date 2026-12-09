@@ -46,7 +46,7 @@ import { forwardOf, type Forward } from "./forward";
 import { giveUpAlert } from "./middleware";
 import { createPool } from "./pool";
 import { createDaily, othersSince, type StatusRedis } from "./status";
-import { orderView, vaaId } from "./utils";
+import { claimOf, orderView, vaaId } from "./utils";
 import { route } from "./routes";
 import { createWatcher } from "./watch";
 
@@ -59,8 +59,9 @@ import { createWatcher } from "./watch";
  * One VAA carries everything, so nothing is paired and the source transaction is never read — the
  * order is relayed the moment the spy delivers it, or the first block gas allows after that.
  *
- * The fee claimed is always the order's whole ceiling. An order is relayed only while that covers
- * what relaying it costs; above it, it waits for the first block gas allows (docs/intents-v2/relayer.md).
+ * An order is relayed only while its ceiling covers what relaying it costs; above it, it waits for the
+ * first block gas allows. The fee claimed is that cost with a block's rise and our margin, at most the
+ * ceiling; the rest goes on to the user (docs/intents-v2/relayer.md).
  */
 async function start(): Promise<void> {
   const { transceiver, dispatcher, forwarder } = route();
@@ -158,7 +159,7 @@ async function start(): Promise<void> {
 
   /**
    * What forwarding this order takes, measured rather than forecast: the real call's gas, claiming
-   * the order's whole ceiling.
+   * the order's whole ceiling — a smaller claim differs only in a calldata word.
    *
    * @param nttVaa The settlement.
    * @param ceiling The order's maxRelayFee.
@@ -202,7 +203,7 @@ async function start(): Promise<void> {
   }
 
   /**
-   * Relay an order if its ceiling covers what relaying it costs now, claiming the whole ceiling.
+   * Relay an order if its ceiling covers what relaying it costs now, claiming `claimOf` that cost.
    *
    * @param vaa The settlement.
    * @param order Its forwarding instruction.
@@ -217,17 +218,18 @@ async function start(): Promise<void> {
     // The watcher and the engine's retry may reach the same order at once; one submission is enough.
     if (recentlySent(sequence)) return true;
     if (cost > ceiling) return false;
+    const fee = claimOf(cost, ceiling);
 
     log.info(
       `Order ${sequence}: ${settlementAmount(vaa.payload, 18)} wei -> ${order.depositAddress}, ` +
-        `fee ${ceiling}, cost ${cost} (margin ${ceiling - cost})`,
+        `fee ${fee} of ceiling ${ceiling}, cost ${cost} (margin ${fee - cost})`,
     );
     sent.set(sequence, Date.now());
     try {
       await queue.add({
         label: `order ${sequence}`,
         logger: log,
-        submit: (n) => forward(vaa.bytes, ceiling, n),
+        submit: (n) => forward(vaa.bytes, fee, n),
       });
     } catch (e) {
       sent.delete(sequence);
