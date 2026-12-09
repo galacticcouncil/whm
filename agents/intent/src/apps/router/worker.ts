@@ -8,6 +8,7 @@ import { alerts, trade, waiting } from "./alerts";
 import { config, CREDIT_ALERT_MS, REFUND_ALERT_MS, SEND_ATTEMPTS, SEND_RETRY_MS, SWAP_ALERT_MS } from "./config";
 import { checkQuote } from "./floor";
 import {
+  acceptsAddress,
   balances,
   deriveAccount,
   ensureRegistered,
@@ -24,7 +25,7 @@ import { plan, type Action } from "./plan";
 import { Refused } from "./types";
 import { liveTerms, newestOrder, type OrderRow, type TermsRow } from "./scan";
 import { decodeTerms, type Terms } from "./terms";
-import { delivery, routeFor, type UtxoRoute } from "./utxo";
+import { cachedRecipientValid, delivery, routeFor, type UtxoRoute } from "./utxo";
 import { watch } from "./watch";
 import { loadVaa } from "./wormholescan";
 
@@ -83,6 +84,8 @@ export class Worker {
   private readonly blocked = new Map<string, string>();
   /** The `watch` alerts raised per `auth_path`, so the ones that ended are cleared. */
   private readonly watched = new Map<string, Set<string>>();
+  /** Whether each `auth_path`'s recipient is valid — fixed by the terms, so asked once. */
+  private readonly recipients = new Map<string, boolean>();
 
   constructor(
     private rc: RouterConfig,
@@ -120,6 +123,17 @@ export class Worker {
   }
 
   /**
+   * Whether these terms' recipient can be paid — see {@link cachedRecipientValid}.
+   *
+   * @param path The terms' `auth_path`.
+   * @param t The terms.
+   * @returns Whether the recipient is valid.
+   */
+  private recipientOk(path: string, t: Terms): Promise<boolean> {
+    return cachedRecipientValid(this.recipients, path, t, this.routes, acceptsAddress, (m) => log.warn(m));
+  }
+
+  /**
    * Read `A`, decide, act.
    *
    * @param row The terms.
@@ -146,12 +160,14 @@ export class Worker {
 
     const priceValidityMs = p.price_validity * 1000;
     const order = now <= t.deadlineMs ? await newestOrder(path, now - priceValidityMs) : undefined;
+    const how = delivery(t, this.routes);
     const action = plan({
       nowMs: now,
       deadlineMs: t.deadlineMs,
       maxFillMultiplier: t.maxFillMultiplier,
       minDelivery: t.minDelivery,
-      ...delivery(t, this.routes),
+      ...how,
+      deliverable: how.deliverable && (await this.recipientOk(path, t)),
       eth,
       dest,
       order: order && {
@@ -326,14 +342,15 @@ export class Worker {
 
   /**
    * Before a delivery the router sends to `A_utxo`, register `A_utxo` on the token — unregistered,
-   * the withdrawal fails and `intents.near` credits `A` back.
+   * the withdrawal fails and `intents.near` credits `A` back. Not for a refused recipient: the router
+   * never delivers to it, a settle only refunds.
    *
-   * @param path The terms' `auth_path`, for the log.
+   * @param path The terms' `auth_path`.
    * @param t The terms.
    */
   private async registerUtxo(path: string, t: Terms): Promise<void> {
     const route = routeFor(t, this.routes);
-    if (!route) return;
+    if (!route || this.recipients.get(path) === false) return;
     const token = t.destinationAsset.replace(/^nep141:/, "");
     const account = await deriveAccount(this.rc.mpc_signer, `${route.path_prefix}${t.recipient}`, route.withdraw);
     const id = `${token}:${account}`;

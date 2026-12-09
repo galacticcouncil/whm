@@ -13,7 +13,7 @@ export interface PlanInput {
   eth: bigint;
   /** `A`'s destination asset. */
   dest: bigint;
-  /** The newest order of these terms published inside the price window, if any. */
+  /** The newest forwarded order of these terms published inside the price window, if any. */
   order?: { seq: string; amount: bigint; publishedAtMs: number };
   /** Orders this process has already filled. */
   filled: ReadonlySet<string>;
@@ -40,14 +40,14 @@ export type Action =
  * What to do next for one set of terms — the router's own rules, read off `A`'s balances, so a call
  * it would refuse is not sent.
  *
- * Before the deadline: swap when the newest order is still priced and its ETH has landed in `A`
+ * Before the deadline: swap when the newest forwarded order is still priced and its ETH has landed in `A`
  * (`A`'s whole ETH up to the fill cap — the only size the router accepts); deliver once the
  * destination balance reaches `minDelivery` and `minPayout`. After it: deliver from `minPayout`,
- * refund ETH from `minRefund`, and drop the terms once neither is left — output below `minPayout`
- * stays in `A`.
+ * refund ETH from `minRefund`; with neither left, the terms stay watched for `graceMs` — a credit, a
+ * swap's output or a returned deposit may still land — then drop. Output below `minPayout` stays in `A`.
  *
- * Terms the router cannot deliver — a withdrawal with no route — never swap: their ETH waits for the
- * refund or a settle.
+ * Terms the router cannot deliver — a withdrawal with no route, a recipient it could never pay —
+ * never swap: their ETH waits for the refund or a settle.
  *
  * Once a close's countdown has passed, a still-priced order swaps first, as before; then one `settle`
  * moves whatever `A` holds — any destination to the recipient, ETH from `minRefund` back. With
@@ -62,7 +62,7 @@ export function plan(i: PlanInput): Action {
   if (i.nowMs > i.deadlineMs) {
     if (payable) return { kind: "deliver" };
     if (i.eth > 0n && i.eth >= i.minRefund) return { kind: "refund" };
-    return { kind: "drop" };
+    return i.nowMs > i.deadlineMs + i.graceMs ? { kind: "drop" } : { kind: "wait" };
   }
 
   const o = i.order;

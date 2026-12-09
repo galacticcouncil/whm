@@ -37,6 +37,7 @@
         legCard,
         live,
         nearIntentsUrl,
+        orderState,
         pill,
         short,
         topbar,
@@ -73,21 +74,25 @@
           : pill("Swap", "var(--sky)");
 
       /**
-       * The payout that carried this order's output: the first of its terms signed after its swap. A
-       * TWAP's delivery can batch several orders' output, so one payout may show on several orders.
+       * The payout that carried this order's output: the first of its terms signed after the swap that
+       * sold its ETH — its own, or a later order's — or the refund that returned its ETH. A TWAP's
+       * delivery can batch several orders' output, so one payout may show on several orders.
        *
        * @param o The order.
        * @param payouts Its trade's payouts, oldest first.
        */
       function payoutOf(o, payouts) {
-        const after = Number(o.swapped?.blockTimestamp ?? o.published?.blockTimestamp ?? 0);
+        if (o.outcome?.kind === "refunded") return payouts.find((p) => p.id === o.outcome.payout) ?? null;
+        const after = Number(o.swapped?.blockTimestamp ?? o.outcome?.at ?? 0);
+        if (!after) return null;
         return payouts.find((p) => Number(p.signed?.blockTimestamp ?? 0) >= after) ?? null;
       }
 
       /**
        * The last hop, on NEAR: the router swaps the order's ETH there and signs the payout of the
        * output, whatever the destination. Where a Zcash or Bitcoin withdrawal then lands is the
-       * trade's, in its payouts. A refund goes back to Ethereum. The 1Click link is this order's swap.
+       * trade's, in its payouts. A refund goes back to Ethereum. The 1Click link is this order's swap;
+       * an order whose ETH a later order's swap sold links that order.
        *
        * @param o The order.
        * @param payout The payout that carried its output, if signed yet.
@@ -98,6 +103,10 @@
           ? ["", `<a class="link" href="${nearIntentsUrl(o.swap_deposit)}" target="_blank" rel="noreferrer">1Click execution ↗</a>`]
           : null;
         const since = o.published?.blockTimestamp;
+        const sweptBy =
+          o.outcome?.kind === "swept"
+            ? ["in", `<a class="link" href="/v2/order/${encodeURIComponent(o.outcome.seq)}">#${esc(o.outcome.seq)}'s swap</a>`]
+            : null;
 
         if (payout?.state === "refunded") {
           return legCard({
@@ -111,12 +120,13 @@
 
         return legCard({
           where: "near",
-          kind: payout ? "received" : o.swapped ? "swapped" : "pending",
+          kind: payout ? "received" : o.swapped || sweptBy ? "swapped" : "pending",
           ref: payout?.signed,
           pending: !payout,
           rows: [
             payout ? ["", asset(payout.amount, d, o.destination_asset ?? "", chainIcon(destChain(o) ?? "near"))] : null,
             oneClick,
+            sweptBy,
           ].filter(Boolean),
           since,
         });
@@ -212,7 +222,7 @@
         ].join("");
 
         main.innerHTML = `
-          <h1 class="page-title">Order ${esc(o.seq)} <span class="sub">${badge(o.state)}</span></h1>
+          <h1 class="page-title">Order ${esc(o.seq)} <span class="sub">${badge(orderState(o))}</span></h1>
           <div class="legs">${route(o, payoutOf(o, payouts))}</div>
           <div class="panel">
             <div class="panel-head"><span class="t">Order</span></div>

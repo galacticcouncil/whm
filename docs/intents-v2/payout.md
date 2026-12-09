@@ -126,9 +126,11 @@ Hydration, the terms and the codec do not change. Generic over the coin: a new c
   set by `intents-v2` 013 (ZEC) and 014 (nBTC).
 - **`deliver` and `settle`** — the payout's reads also derive `A_utxo`, and the intent is
   `ft_withdraw(token, receiver A_utxo, no memo)`.
-- **Address check** — by prefix only. The withdraw contract validates the checksum; an address it
-  rejects leaves the token on `A_utxo`, so the SDK validates the address — the same base58check or
-  bech32 decode the NTT UI does — before it builds the terms.
+- **Address check** — the full address, checksum included: the router decodes it for the route's
+  `path_prefix` with the withdraw contracts' own decoder (`near_common::address`). Terms whose
+  recipient it rejects never swap and their ETH refunds, so nothing is paid to an `A_utxo` that can
+  never withdraw. The SDK runs the same base58check or bech32 decode — as the NTT UI does — before
+  it builds the terms, and the router bot asks the withdraw contract's `path_of` before a swap.
 - **Event** — `intent_signed` carries `utxo_account` (`A_utxo`); `receiver` stays the address.
 - **Router bot** — registers `A_utxo` on the token before a routed `deliver` or `settle`.
 - **UTXO relayer** — scan's `GET /api/payouts?utxo=true&after=<ms>` as a second trigger beside

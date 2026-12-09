@@ -7,7 +7,7 @@ import { duration, type Alerter, type Incidents } from "@whm/common/discord";
 import type { ConnectorConfig } from "../../chains";
 import log from "../../logger";
 import { view } from "../../near/client";
-import { listCoins, pickCoin, type Coin } from "../../near/coins";
+import { listCoins, pickCoin, spend, type Coin } from "../../near/coins";
 import type { Deriver, Params } from "../../near/derive";
 
 import { alerts, incidentFields } from "./alerts";
@@ -146,13 +146,16 @@ export class WithdrawWorker {
     const { fee_rate: feeRate } = await view<Params>(this.provider, chain.contract, "get_params");
     // A rate under the market's would leave the transaction waiting; the balance waits here instead.
     if (chain.ready && !(await chain.ready(feeRate))) return;
-    const coin = pickCoin(await coins(), config, held, chain.minerFee(config, feeRate));
+    const coinSet = await coins();
+    const coin = pickCoin(coinSet, config, held, chain.minerFee(config, feeRate));
 
     // The paid part, once: anything failing past here waits for a person.
     let step = "sign";
     try {
       if (await ensureAccount(this.account, account)) log.info(`[${chain.name} ${account}] created`);
       const signed = await signWithdraw(this.account, chain.contract, records[0].address, coin);
+      // Signed, the coin is this withdrawal's: no other account of this pass may pick it.
+      spend(coinSet, coin);
       log.info(`[${chain.name} ${account}] signed ${held} -> ${records[0].address} via ${coin}: ${signed.tx}`);
       step = "relay";
       const tx = await resend(() => relay(this.account, signed.delegate));

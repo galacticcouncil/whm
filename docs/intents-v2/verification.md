@@ -12,11 +12,11 @@ and the UTXO payout route ([payout.md](payout.md#unverified)).
 
 All on mainnet, 2026-11-19, every stage visible in scan (`/v2/trade/<auth_path>`):
 
-| Run            | Entry                                     | Orders      | Outcome                                                          |
-| -------------- | ----------------------------------------- | ----------- | ---------------------------------------------------------------- |
-| canary         | `dispatch`, WETH held by the caller       | 233         | forwarded, swapped, delivered to Zcash                           |
-| swap alpha     | ICE swap: 3.7 HOLLAR → WETH               | 237         | 0.00203883 WETH bridged; 366,048 zat delivered, 294,048 received |
-| TWAP alpha     | ICE `Dca`: 3 tranches every 150 blocks    | 238–240     | ~0.0009 ETH each, one batched delivery                           |
+| Run        | Entry                                  | Orders  | Outcome                                                          |
+| ---------- | -------------------------------------- | ------- | ---------------------------------------------------------------- |
+| canary     | `dispatch`, WETH held by the caller    | 233     | forwarded, swapped, delivered to Zcash                           |
+| swap alpha | ICE swap: 3.7 HOLLAR → WETH            | 237     | 0.00203883 WETH bridged; 366,048 zat delivered, 294,048 received |
+| TWAP alpha | ICE `Dca`: 3 tranches every 150 blocks | 238–240 | ~0.0009 ETH each, one batched delivery                           |
 
 - **ICE forward** works for swaps and TWAPs, inside `execute`'s 2M gas. `assetIn` is the asset's EVM
   address: its precompile, or for an ERC20-type asset (HOLLAR, 222) its contract.
@@ -71,7 +71,3 @@ block, `msg.sender == user`, value 0, gas 2,000,000; a revert or wrong ack rolls
 forwards are not retried.
 
 **Hydration Wormhole fee** is 0 (`messageFee()`, 2026-10-12).
-
-**NEAR oracles are not usable as a local price.** `pyth-oracle.near` exists but is pull-based and its
-feeds were months old (2026-10-12); `priceoracle.near` returns `null` for every asset. v2 therefore
-prices on Hydration.

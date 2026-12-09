@@ -2,17 +2,50 @@ import type { FastifyInstance } from "fastify";
 
 import log from "../../logger";
 import { config } from "./config";
-import type { ChainQuoter, RelayFeeQuery, RelayFeeQuote } from "./types";
+import { isSpike, type Level } from "./gas-level";
+import type {
+  ChainQuoter,
+  GasBreakdown,
+  GasEstimate,
+  IntentsV2Quoter,
+  RelayFeeQuery,
+  RelayFeeQuote,
+  RelayFeeQuoteV2,
+} from "./types";
 
 const BPS = 10_000n;
+
+/** What `/v2/relay-fee` quotes from: Ethereum's reads and its gas level. */
+export interface IntentsV2 {
+  quoter: IntentsV2Quoter;
+  level: { level(): Level | undefined };
+  spikeFactor: bigint;
+  /** The margin on every v2 quote, bps. */
+  marginBps: bigint;
+}
+
+/**
+ * @param gas The modelled gas.
+ * @returns Its parts, as a quote reports them.
+ */
+function breakdown(gas: GasEstimate): GasBreakdown {
+  return {
+    intrinsic: gas.intrinsic.toString(),
+    calldata: gas.calldata.toString(),
+    execution: gas.execution.toString(),
+    signatures: gas.signatures,
+    calldataBytes: gas.calldataBytes,
+  };
+}
 
 /**
  * The quoter's own endpoints.
  *
- * @param chains Destination chains this service can quote.
+ * @param chains Destination chains v1's `/relay-fee` can quote.
+ * @param intentsV2 What `/v2/relay-fee` quotes from.
  * @returns A route registrar for `serve`.
  */
-export function routes(chains: Record<string, ChainQuoter>) {
+export function routes(chains: Record<string, ChainQuoter>, intentsV2: IntentsV2) {
   return (app: FastifyInstance): void => {
     app.get("/relay-fee", async (req, reply) => {
       const { chain, feeAsset = "native", gasLimit, marginBps } = req.query as RelayFeeQuery;
@@ -52,21 +85,48 @@ export function routes(chains: Record<string, ChainQuoter>) {
           gasPriceWei: gasPriceWei.toString(),
           costNativeWei: costNativeWei.toString(),
           marginBps: margin.toString(),
-          ...(gasLimit
-            ? {}
-            : {
-                gas: {
-                  intrinsic: gas.intrinsic.toString(),
-                  calldata: gas.calldata.toString(),
-                  execution: gas.execution.toString(),
-                  signatures: gas.signatures,
-                  calldataBytes: gas.calldataBytes,
-                },
-              }),
+          ...(gasLimit ? {} : { gas: breakdown(gas) }),
         };
         return quote;
       } catch (err) {
         log.error(`quote failed (${chain}): ${(err as Error).message}`);
+        return reply.code(502).send({ error: (err as Error).message });
+      }
+    });
+
+    // Intents v2: a fixed fee per tranche on Ethereum, priced at the 7-day gas level rather than the
+    // moment's gas — so a TWAP's ceiling is not set by when it was scheduled. A spike does not change
+    // the fee, only how soon tranches go: the response carries the gas, level and spot the SDK
+    // needs to tell whether an order would wait.
+    app.get("/v2/relay-fee", async (req, reply) => {
+      // Fixed, not the caller's: every v2 order is priced alike.
+      const margin = intentsV2.marginBps;
+      const level = intentsV2.level.level();
+      if (!level) return reply.code(503).send({ error: "gas history loading" });
+
+      try {
+        const [gas, spot, tip] = await Promise.all([
+          intentsV2.quoter.estimateGasV2(),
+          intentsV2.quoter.baseFee(),
+          intentsV2.quoter.tip(),
+        ]);
+        const gasPriceWei = level.wei + tip;
+        const costNativeWei = gas.total * gasPriceWei;
+        const quote: RelayFeeQuoteV2 = {
+          feeRequested: ((costNativeWei * (BPS + margin)) / BPS).toString(),
+          gasLimit: gas.total.toString(),
+          gasPriceWei: gasPriceWei.toString(),
+          costNativeWei: costNativeWei.toString(),
+          marginBps: margin.toString(),
+          levelGasPriceWei: level.wei.toString(),
+          spotGasPriceWei: spot.toString(),
+          basis: level.basis,
+          spike: isSpike(spot, level.wei, intentsV2.spikeFactor),
+          gas: breakdown(gas),
+        };
+        return quote;
+      } catch (err) {
+        log.error(`v2 quote failed: ${(err as Error).message}`);
         return reply.code(502).send({ error: (err as Error).message });
       }
     });

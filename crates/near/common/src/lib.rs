@@ -1,6 +1,7 @@
 //! Code the WHM NEAR contracts share: the big-endian wire reader, Wormhole VAAs and the core's
-//! interface, NEAR's MPC signer, RFC 3339 time, and hex arguments.
+//! interface, NEAR's MPC signer, RFC 3339 time, hex arguments, and UTXO chain addresses.
 
+pub mod address;
 pub mod codec;
 pub mod mpc;
 pub mod time;

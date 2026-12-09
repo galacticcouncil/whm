@@ -1,4 +1,4 @@
-import { formatEther } from "viem";
+import { formatEther, formatGwei } from "viem";
 
 import {
   duration,
@@ -9,6 +9,7 @@ import {
 } from "@whm/common/discord";
 
 import type { Forward } from "./forward";
+import type { PoolWindow } from "./pool";
 
 /** The alerts' component. */
 const COMPONENT = "intent-relayer";
@@ -31,6 +32,34 @@ export interface OrderView {
  */
 function eth(wei: bigint): string {
   return `${formatEther(wei)} ETH`;
+}
+
+/** The relayer's day, as the daily status shows it. All amounts wei. */
+export interface StatusView {
+  /** The pool now. */
+  pool: bigint;
+  initial: bigint;
+  /** Σ fee − cost of our relays since the pool's start block. */
+  earned: bigint;
+  /** Our relays over the last 24 h. */
+  day: PoolWindow;
+  /** Orders other relayers took over the last 24 h, by address. */
+  others: Map<string, number>;
+  /** Orders waiting on gas now. */
+  waiting: number;
+  wallet: bigint;
+  /** What a transaction pays per gas now. */
+  gasPrice: bigint;
+  /** What one relay costs at that price. */
+  relayCost: bigint;
+}
+
+/**
+ * @param wei A signed amount, wei.
+ * @returns It in ETH with its sign.
+ */
+function signed(wei: bigint): string {
+  return `${wei < 0n ? "−" : "+"}${eth(wei < 0n ? -wei : wei)}`;
 }
 
 /**
@@ -74,24 +103,23 @@ export function orderFields(
 export const alerts = {
   /**
    * @param o The order.
-   * @param fee What processing it costs now, wei.
+   * @param cost What relaying it costs now, wei.
    * @param nowMs Now, unix ms.
    * @param exclusiveWindowS The forwarder's `exclusiveWindow`, seconds.
    * @returns The alert.
    */
-  aboveCeiling: (
+  waiting: (
     o: OrderView,
-    fee: bigint,
+    cost: bigint,
     nowMs: number,
     exclusiveWindowS: number,
   ): Embed => ({
     component: COMPONENT,
-    action: "gas above ceiling",
+    action: "waiting on gas",
     level: "warn",
-    details:
-      "Ethereum gas costs more than the order's relay ceiling — retrying until it drops",
+    details: "Ethereum gas costs more than the order's ceiling — checked every block until gas drops",
     fields: [
-      ["Cost now", eth(fee)],
+      ["Cost now", eth(cost)],
       ...orderFields(o, nowMs, exclusiveWindowS),
     ],
   }),
@@ -175,6 +203,41 @@ export const alerts = {
       ["Account", link(account, `https://etherscan.io/address/${account}`)],
     ],
   }),
+
+  /**
+   * @param s The relayer's day.
+   * @returns The daily status.
+   */
+  status: (s: StatusView): Embed => {
+    const taken = [...s.others.values()].reduce((a, n) => a + n, 0);
+    return {
+      component: COMPONENT,
+      action: "daily status",
+      level: "ok",
+      fields: [
+        ["Pool", `${eth(s.pool)} (${eth(s.initial)} initial, ${signed(s.earned)} since start)`],
+        [
+          "Last 24 h",
+          `${s.day.relays} relays · margin ${signed(s.day.margin)} · losses ${signed(-s.day.losses)} · ` +
+            `net ${signed(s.day.margin - s.day.losses)}`,
+        ],
+        [
+          "Taken by others",
+          taken
+            ? `${taken} — ${[...s.others]
+                .map(([a, n]) => `${link(short(a, 8), `https://etherscan.io/address/${a}`)} ×${n}`)
+                .join(", ")}`
+            : "none",
+        ],
+        ["Waiting now", `${s.waiting} order${s.waiting === 1 ? "" : "s"}`],
+        [
+          "Wallet",
+          `${eth(s.wallet)}${s.relayCost > 0n ? ` ≈ ${s.wallet / s.relayCost} relays at today's gas` : ""}`,
+        ],
+        ["Gas", `${formatGwei(s.gasPrice)} gwei · a relay ≈ ${eth(s.relayCost)}`],
+      ],
+    };
+  },
 
   /**
    * @param summary The queue's balance line.

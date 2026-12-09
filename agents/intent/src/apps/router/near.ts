@@ -2,7 +2,7 @@ import { Account, actions, JsonRpcProvider, KeyPairSigner, PublicKey, teraToGas,
 
 import { config } from "./config";
 import { Refused } from "./types";
-import type { UtxoRoute } from "./utxo";
+import { isInvalidAddress, type UtxoRoute } from "./utxo";
 
 type TxOutcome = Awaited<ReturnType<Account["signAndSendTransaction"]>>;
 
@@ -50,6 +50,25 @@ export function routerConfig(): Promise<RouterConfig> {
 /** @returns The router's UTXO routes, by intents ledger id. */
 export function utxoRoutes(): Promise<Record<string, UtxoRoute>> {
   return view<Record<string, UtxoRoute>>(config.router, "utxo_routes");
+}
+
+/**
+ * Whether a withdraw contract takes an address — its full format and checksum, as it checks before
+ * signing a withdrawal.
+ *
+ * @param withdraw The route's withdraw contract.
+ * @param address The terms' recipient.
+ * @returns False when `path_of` panics `InvalidAddress`.
+ * @throws Any other failure — an RPC error says nothing about the address.
+ */
+export async function acceptsAddress(withdraw: string, address: string): Promise<boolean> {
+  try {
+    await view<string>(withdraw, "path_of", { address });
+    return true;
+  } catch (e) {
+    if (isInvalidAddress(e)) return false;
+    throw e;
+  }
 }
 
 /**

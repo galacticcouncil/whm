@@ -22,9 +22,33 @@ const RAIL = `
 `;
 
 /**
- * Every column, the rail's, and where the order sits among its trade's orders: `order_count` counts
+ * What took a forwarded order's ETH when the order was not swapped itself: the first event of its
+ * trade after it was forwarded that empties `A` of ETH — another order's swap, which sells `A`'s
+ * whole ETH, or a refund. `{ kind: "swept", seq, at }` or `{ kind: "refunded", payout, at }`, `at`
+ * the swap's or the refund's unix ms; null for an order swapped itself, not forwarded yet, or still
+ * waiting in `A`.
+ */
+const OUTCOME = `
+  (SELECT jsonb_build_object('at', e.t) || e.v FROM (
+      SELECT jsonb_build_object('kind', 'swept', 'seq', x.seq) AS v,
+             (x.swapped->>'blockTimestamp')::numeric AS t
+        FROM intent_v2_orders x
+       WHERE x.auth_path = o.auth_path AND x.swapped IS NOT NULL
+      UNION ALL
+      SELECT jsonb_build_object('kind', 'refunded', 'payout', p.id),
+             (p.signed->>'blockTimestamp')::numeric
+        FROM intent_v2_payouts p
+       WHERE p.auth_path = o.auth_path AND p.state = 'refunded'
+    ) e
+    WHERE o.swapped IS NULL AND o.forwarded IS NOT NULL
+      AND e.t > (o.forwarded->>'blockTimestamp')::numeric
+    ORDER BY e.t LIMIT 1)
+`;
+
+/**
+ * Every column, the rail's, where the order sits among its trade's orders — `order_count` counts
  * them, `order_index` is this one's place, from 1, and `trade_planned` is how many its ICE intent was
- * submitted for.
+ * submitted for — and its `outcome` ({@link OUTCOME}).
  */
 const COLUMNS = `
   o.*,
@@ -32,7 +56,8 @@ const COLUMNS = `
   n.settled AS rail_settled,
   (SELECT COUNT(*)::int FROM intent_v2_orders x WHERE x.auth_path = o.auth_path) AS order_count,
   (SELECT COUNT(*)::int FROM intent_v2_orders x WHERE x.auth_path = o.auth_path AND x.seq <= o.seq) AS order_index,
-  (SELECT MAX(i.planned) FROM intent_v2_ice i WHERE i.auth_path = o.auth_path) AS trade_planned
+  (SELECT MAX(i.planned) FROM intent_v2_ice i WHERE i.auth_path = o.auth_path) AS trade_planned,
+  ${OUTCOME} AS outcome
 `;
 
 /**
