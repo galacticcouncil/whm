@@ -10,7 +10,10 @@ export const OracleUpdateEvt = parseAbiItem(
   "event OracleUpdate(string key, uint128 value, uint128 timestamp)",
 );
 
-/** `GatedOracle` — a source round copied in. `sourceUpdatedAt` is the round's DIA timestamp. */
+/**
+ * `GatedOracle` — a source round copied in. `sourceUpdatedAt` is the round's timestamp: DIA's, or for
+ * an EMA source, whose round is the block, the poke's block time.
+ */
 export const PokedEvt = parseAbiItem(
   "event Poked(uint80 indexed roundId, int256 price, uint256 sourceUpdatedAt)",
 );

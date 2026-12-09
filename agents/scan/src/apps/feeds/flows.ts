@@ -9,7 +9,7 @@ import { vaaId } from "../../ingest/vaa";
 import type { Flow, LogEvent } from "../../types";
 
 import { OracleUpdateEvt, PokedEvt, PriceReceivedEvt } from "./abi";
-import { DIA_FEEDS } from "./feeds";
+import { DIA_FEEDS, POOL_FEEDS } from "./feeds";
 
 /** Each relay's emitter as the VAA names it — 32 bytes — by source chain. */
 const EMITTERS = new Map<string, string>(
@@ -145,7 +145,7 @@ interface Received {
   timestamp: bigint;
 }
 
-/** DIA writes 8 decimals; a row holds 18. */
+/** DIA and the gates write 8 decimals; a row holds 18. */
 const DIA_SCALE = 10n ** 10n;
 
 /** The DIA contract each key is read from — its updater may write the same key elsewhere too. */
@@ -153,10 +153,15 @@ const DIA_ORACLE = new Map<string, string>(
   Object.entries(DIA).map(([k, d]) => [k, d.oracle.toLowerCase()]),
 );
 
-/** A DIA feed's asset id, by its key and by its gate. */
+/** A DIA feed's asset id, by its key. */
 const DIA_ASSET = new Map(DIA_FEEDS.map((f) => [f.dia as string, f.assetId.toLowerCase()]));
-const GATE_ASSET = new Map(
-  DIA_FEEDS.filter((f) => f.oracle).map((f) => [f.oracle.toLowerCase(), f.assetId.toLowerCase()]),
+
+/** Each gate's feed — its rows' source and asset id — by the gate's address. */
+const GATE_OF = new Map(
+  [...DIA_FEEDS, ...POOL_FEEDS].map((f) => [
+    f.oracle.toLowerCase(),
+    { source: f.source, assetId: f.assetId.toLowerCase() },
+  ]),
 );
 
 interface DiaUpdate {
@@ -209,7 +214,9 @@ const emitterOf = (a: Publish) => `0x${a.emitter}`;
  *
  * DIA's feeds ride the same rows under `dia`: its updater's `OracleUpdate` is the publish, its
  * `GatedOracle`'s `Poked` the delivery, keyed by the DIA timestamp both carry. A round never poked
- * was refused by the gate — or superseded before the keeper came round.
+ * was refused by the gate — or superseded before the keeper came round. A pool share's gate reads
+ * an EMA, whose round is the block: nothing publishes it, so its pokes are delivered rows under `ema`,
+ * keyed by the poke's block time.
  */
 export const updates: Flow = {
   name: "oracle",
@@ -277,12 +284,12 @@ export const updates: Flow = {
       abi: PokedEvt,
       state: "delivered",
       key: (a: Poked, ev: LogEvent) => {
-        const assetId = GATE_ASSET.get(ev.address.toLowerCase());
-        return assetId ? key("dia", assetId, a.sourceUpdatedAt) : null;
+        const g = GATE_OF.get(ev.address.toLowerCase());
+        return g ? key(g.source, g.assetId, a.sourceUpdatedAt) : null;
       },
       patch: (a: Poked, ev: LogEvent) => ({
-        source_chain: "dia",
-        asset_id: GATE_ASSET.get(ev.address.toLowerCase()),
+        source_chain: GATE_OF.get(ev.address.toLowerCase())!.source,
+        asset_id: GATE_OF.get(ev.address.toLowerCase())!.assetId,
         vaa_time: a.sourceUpdatedAt.toString(),
         value: (a.price * DIA_SCALE).toString(),
         dest_chain: ev.chain,

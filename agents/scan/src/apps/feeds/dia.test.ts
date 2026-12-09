@@ -31,3 +31,29 @@ test("the same key written to another DIA contract is not the money market's", a
 test("a key the money market does not price by is dropped", async () => {
   assert.equal(await publish.key(write("AAVE/USD"), ev(ETH_ORACLE), null as never), null);
 });
+
+const poked = updates.legs.find((l) => l.role === "gated-oracle")!;
+const poke = { roundId: 17_959_325n, price: 160_101_061_625n, sourceUpdatedAt: 1_796_348_146n };
+const gateEv = (address: string) =>
+  ({ chain: "hydration", role: "gated-oracle", address, ref, eventName: "Poked", args: {} }) as LogEvent;
+
+test("a DIA gate's poke delivers its key's round, by the DIA timestamp", async () => {
+  const k = await poked.key(poke, gateEv("0x7f3c81A4b81db5A7f10A3a34298b74630d54a27d"), null as never);
+  assert.equal(k, `dia:${keccak256(toBytes("ETH/USD"))}:1796348146`);
+});
+
+test("a pool share's poke is a delivered row of its own under ema", async () => {
+  const gate = "0xFcB2e033f55b36f0433317dd1053e02422275B18";
+  assert.equal(
+    await poked.key(poke, gateEv(gate), null as never),
+    `ema:${keccak256(toBytes("2-Pool-HUSDC"))}:1796348146`,
+  );
+  const row = poked.patch(poke, gateEv(gate));
+  assert.equal(row.source_chain, "ema");
+  assert.equal(row.value, "1601010616250000000000");
+  assert.equal(row.receiver, gate.toLowerCase());
+});
+
+test("a poke of a gate the money market does not read is dropped", async () => {
+  assert.equal(await poked.key(poke, gateEv("0x467654642B455C732a56c1a3F4E661F2Dc368332"), null as never), null);
+});

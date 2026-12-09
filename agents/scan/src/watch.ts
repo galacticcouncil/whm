@@ -13,6 +13,7 @@ import {
   nttLegs,
   ORACLE,
   ORACLE_ROUTES,
+  POOL_GATES,
   UTXO,
   WORMHOLE_CORE,
   type EvmLeg,
@@ -72,8 +73,8 @@ const FROM = {
     utxoZec: 15_901_846n,
     /** IntentDispatcher's deploy. */
     intentsV2: 17_111_592n,
-    /** The GatedOracles' deploy, set with their addresses. */
-    gates: 0n,
+    /** The gate keeper's first poke: a DIA round before it had nobody to copy it. */
+    gates: 17_959_325n,
   },
   ethereum: {
     ntt: FROM_CHAIN.ethereum,
@@ -323,27 +324,25 @@ const ORACLES: Watch[] = [
 ];
 
 /**
- * DIA on Hydration: every write to the oracles the money market's adapters read — the flow keeps
- * the keys it prices by — and each key's `GatedOracle` once deployed. A gate without its deploy
- * block is refused, as an intents v2 contract is.
+ * The money market's gated oracles on Hydration: every DIA write to the contracts its adapters read
+ * — the flow keeps the keys it prices by — and every poke of a `GatedOracle`, a DIA key's or a HOLLAR
+ * pool share's. DIA is read from the keeper's first poke, so a round is only ever judged against a
+ * gate somebody was keeping.
  */
-function diaGates(): Watch[] {
-  const gates = Object.values(DIA)
-    .map((d) => d.gate)
-    .filter(Boolean);
-  if (gates.length && FROM.hydration.gates === 0n) {
-    throw new Error("gated-oracle: no deploy block in FROM.hydration.gates");
-  }
+function gatedOracles(): Watch[] {
   return [
     {
       chain: "hydration",
       role: "dia-oracle",
-      from: FROM.hydration.oracles,
+      from: FROM.hydration.gates,
       at: [...new Set(Object.values(DIA).map((d) => d.oracle))],
     },
-    ...(gates.length
-      ? [{ chain: "hydration", role: "gated-oracle", from: FROM.hydration.gates, at: gates }]
-      : []),
+    {
+      chain: "hydration",
+      role: "gated-oracle",
+      from: FROM.hydration.gates,
+      at: [...Object.values(DIA), ...Object.values(POOL_GATES)].map((d) => d.gate),
+    },
   ];
 }
 
@@ -355,7 +354,7 @@ export const WATCH: Watch[] = [
   ...BASEJUMPS,
   ...UTXO_ZEC,
   ...ORACLES,
-  ...diaGates(),
+  ...gatedOracles(),
 ].filter((w) => w.at.length > 0);
 
 /** The watch entries on chains this process has an endpoint for. */

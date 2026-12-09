@@ -94,7 +94,7 @@
       function frame(f) {
         // What the oracle holds: the last value its receiver wrote, and when.
         const latest = f.delivered;
-        const gated = f.source === "dia";
+        const gated = f.source === "dia" || f.source === "ema";
         const unit = f.kind === "rate" ? ` <span class="dim">${esc(f.unit)}</span>` : "";
         document.title = `${f.symbol} · Hydration scan`;
         main.innerHTML = `
@@ -121,10 +121,15 @@
             <div class="panel-head"><span class="t">${gated ? "Gate" : "Relay"}</span></div>
             ${dl([
               ["Reads", esc(f.reads)],
-              ...(gated
+              ...(f.source === "dia"
                 ? [
                     ["DIA oracle", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
                     ["Key", `<span class="mono">${esc(f.dia)}</span>`],
+                  ]
+                : []),
+              ...(gated
+                ? [
+                    ...(f.check?.source ? [["Source", `${chainBadge("hydration")}${addrLink(f.check.source, "hydration")}`]] : []),
                     ["Gate", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
                   ]
                 : [
@@ -146,7 +151,7 @@
           <div class="sec-title">Updates</div>
           <div class="panel">
             <table class="tbl">
-              <thead><tr><th>Time</th><th>Value</th><th>VAA</th><th>Published</th><th>Delivered</th><th class="r">Status</th></tr></thead>
+              <thead><tr><th>Time</th><th>Value</th>${COLUMNS[cols(f)].map(([h]) => `<th>${h}</th>`).join("")}<th class="r">Status</th></tr></thead>
               <tbody id="rows"></tbody>
             </table>
             <div class="pager" id="pager"></div>
@@ -174,11 +179,29 @@
         chart(main.querySelector("#chart"), s?.points ?? [], feed);
       }
 
+      /**
+       * The columns between an update's value and its status: a relayed update's VAA, publish and
+       * delivery; a DIA round's write and the gate's poke; an EMA share's poke alone.
+       */
+      const COLUMNS = {
+        relayed: [
+          ["VAA", (u) => vaa(u)],
+          ["Published", (u) => (u.published ? eventLink(u.published) : dim)],
+          ["Delivered", (u) => (u.delivered ? eventLink(u.delivered) : dim)],
+        ],
+        dia: [
+          ["DIA write", (u) => (u.published ? eventLink(u.published) : dim)],
+          ["Poked", (u) => (u.delivered ? eventLink(u.delivered) : dim)],
+        ],
+        ema: [["Poked", (u) => (u.delivered ? eventLink(u.delivered) : dim)]],
+      };
+      const cols = (f) => (f.source === "dia" || f.source === "ema" ? f.source : "relayed");
+
       async function drawUpdates() {
         const data = await json(`${API}/feeds/${encodeURIComponent(id)}/updates?limit=${LIMIT}&offset=${(page - 1) * LIMIT}`);
         const rows = main.querySelector("#rows");
         if (!data) {
-          rows.innerHTML = '<tr><td class="table-error" colspan="6"><strong>Could not load updates.</strong></td></tr>';
+          rows.innerHTML = `<tr><td class="table-error" colspan="${COLUMNS[cols(feed)].length + 3}"><strong>Could not load updates.</strong></td></tr>`;
           return;
         }
         rows.innerHTML = data.items.length
@@ -187,14 +210,12 @@
                 (u) => `<tr>
                   <td data-label="Time"><span class="mono muted" title="${esc(at(u.time))}">${esc(agoLong(u.time))}</span></td>
                   <td data-label="Value" class="mono">${esc(fmt(u.value, feed))}</td>
-                  <td data-label="VAA" class="mono">${vaa(u)}</td>
-                  <td data-label="Published">${u.published ? eventLink(u.published) : dim}</td>
-                  <td data-label="Delivered">${u.delivered ? eventLink(u.delivered) : dim}</td>
+                  ${COLUMNS[cols(feed)].map(([h, cell]) => `<td data-label="${h}">${cell(u)}</td>`).join("")}
                   <td class="r" data-label="Status">${statusBadge(u.status, { compact: true })}</td>
                 </tr>`,
               )
               .join("")
-          : '<tr><td class="table-error" colspan="6">No updates yet.</td></tr>';
+          : `<tr><td class="table-error" colspan="${COLUMNS[cols(feed)].length + 3}">No updates yet.</td></tr>`;
         main.querySelector("#pager").innerHTML = pager(page, Math.max(1, Math.ceil(data.total / LIMIT)));
       }
 

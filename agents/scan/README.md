@@ -332,8 +332,12 @@ Hydration, Hydration into Robinhood (`ORACLE` in `deployments.ts`; feeds in
   `OracleUpdate` on the contract each money-market adapter reads is the publish, the key's
   `GatedOracle` `Poked` the delivery, keyed by the DIA timestamp both carry. A gate copies a round
   only when it is newer and within its band of a Hydration EMA, so a round never poked is
-  **refused** once the keeper has had two minutes, or **superseded** when DIA wrote again first. A
-  feed shows once its gate's address and `FROM.hydration.gates` are set.
+  **refused** once the keeper has had two minutes, or **superseded** when DIA wrote again first.
+  Both are read from `FROM.hydration.gates`, the keeper's first poke.
+- The HOLLAR pool shares ride it under `ema` (`POOL_GATES` in `deployments.ts`): each share's
+  `GatedOracle` copies its 10-min EMA in HOLLAR (HOLLAR at $1), which DIA can only veto. An EMA has
+  no round of its own and publishes nothing, so a share's rows are its gate's pokes — on a move or a
+  heartbeat — keyed by the poke's block time, and always delivered.
 
 In the UI, `/feeds` is a card per feed — latest value, a week's sparkline — and `/feed/:id` its
 chart (24H, 7D, 30D) above every update published, delivered or not. An oracle on Hydration with a

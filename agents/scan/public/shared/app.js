@@ -225,11 +225,11 @@ const checks = new Map();
 
 /**
  * A checked oracle's gate, read straight from Hydration: the feed it checks against, what that feed
- * answers now (18 decimals, as a row's value), and the band in bps. Null for an oracle with no check —
- * or none set.
+ * answers now (18 decimals, as a row's value), the band in bps, and a GatedOracle's source — null
+ * for an oracle a pusher writes. Null for an oracle with no check — or none set.
  *
  * @param {string} oracle The oracle's address.
- * @returns {Promise<{feed: string, price: string|null, bps: number}|null>}
+ * @returns {Promise<{feed: string, price: string|null, bps: number, source: string|null}|null>}
  */
 export function checkOf(oracle) {
   if (!checks.has(oracle)) {
@@ -239,13 +239,15 @@ export function checkOf(oracle) {
         hydrationCall(oracle, "0x261e5636"), // checkOracle()
         hydrationCall(oracle, "0x8fc3047d"), // checkPrice()
         hydrationCall(oracle, "0xf40a1cbf"), // maxDiffBps()
-      ]).then(([feed, price, bps]) => {
+        hydrationCall(oracle, "0x67e828bf"), // source()
+      ]).then(([feed, price, bps, source]) => {
         if (!feed || !bps || BigInt(feed) === 0n) return null;
         const ok = price && BigInt(price.slice(0, 66)) !== 0n;
         return {
           feed: `0x${feed.slice(-40)}`,
           price: ok ? (BigInt.asIntN(256, BigInt(`0x${price.slice(66, 130)}`)) * 10n ** 10n).toString() : null,
           bps: Number(BigInt(bps)),
+          source: source ? `0x${source.slice(-40)}` : null,
         };
       }),
     );
@@ -290,6 +292,13 @@ const CHAINS = {
   dia: {
     label: "DIA",
     c: ["#6c3ff5", "#3d1fa3"],
+    tx: (r) => CHAINS.hydration.tx(r),
+    addr: (a) => CHAINS.hydration.addr(a),
+  },
+  // Hydration's EMA oracle, behind a pool share's gate: links are Hydration's too.
+  ema: {
+    label: "EMA",
+    c: ["#16a34a", "#0f5f2e"],
     tx: (r) => CHAINS.hydration.tx(r),
     addr: (a) => CHAINS.hydration.addr(a),
   },

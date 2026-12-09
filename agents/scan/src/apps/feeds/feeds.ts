@@ -1,6 +1,6 @@
 import { keccak256, toBytes } from "viem";
 
-import { DIA, ORACLE, ORACLE_ROUTES } from "../../deployments";
+import { DIA, ORACLE, ORACLE_ROUTES, POOL_GATES } from "../../deployments";
 
 /** One relayed oracle: what it is, where it comes from, and what it writes on arrival. */
 export interface Feed {
@@ -9,13 +9,18 @@ export interface Feed {
   symbol: string;
   /**
    * As the payload carries it — `keccak256(symbol)` from an EVM emitter, a mint from Solana's;
-   * `keccak256(key)` for a DIA key.
+   * `keccak256(key)` for a DIA key, `keccak256(name)` for a pool share.
    */
   assetId: `0x${string}`;
-  /** The chain its emitter runs on — a key of `ORACLE` — or `dia`, DIA's oracles on Hydration. */
-  source: keyof typeof ORACLE | "dia";
+  /**
+   * The chain its emitter runs on — a key of `ORACLE` — or `dia`, DIA's oracles on Hydration, or
+   * `ema`, Hydration's EMA oracle behind a pool share's gate.
+   */
+  source: keyof typeof ORACLE | "dia" | "ema";
   /** A DIA feed's key, as its `OracleUpdate` names it. */
   dia?: keyof typeof DIA;
+  /** A pool share's name, a key of `POOL_GATES`. */
+  pool?: keyof typeof POOL_GATES;
   /** A second receiver's route on that emitter — a key of `ORACLE_ROUTES` — when not the relay's own. */
   route?: keyof typeof ORACLE_ROUTES;
   /** A price is in USD; a rate is in the underlying it converts to. */
@@ -23,7 +28,7 @@ export interface Feed {
   unit: string;
   /** What the emitter reads, in a few words. */
   reads: string;
-  /** The oracle its receiver writes — a DIA feed's `GatedOracle`. */
+  /** The oracle its receiver writes — a DIA feed's or a pool share's `GatedOracle`. */
   oracle: string;
   /** The oracle stores the value × its `coefficient()`, which the pages read live. */
   discounted?: boolean;
@@ -149,7 +154,7 @@ const dia = (symbol: string, key: keyof typeof DIA, icon: number): Feed => ({
   icon,
 });
 
-/** The DIA keys the money market prices by; a feed shows once its gate is deployed. */
+/** The DIA keys the money market prices by. */
 export const DIA_FEEDS: Feed[] = [
   dia("USDC", "USDC/USD", 22),
   dia("USDT", "USDT/USD", 10),
@@ -165,8 +170,30 @@ export const DIA_FEEDS: Feed[] = [
   dia("NEAR", "NEAR/USD", 1_001_358),
 ];
 
-/** Every feed the pages show: the relays', and each DIA key whose gate is deployed. */
-export const FEEDS: Feed[] = [...RELAYED, ...DIA_FEEDS.filter((f) => f.oracle)];
+/**
+ * A HOLLAR pool share's feed: its gate copies the share's 10-min EMA in HOLLAR, as the keeper pokes
+ * it — on a move or a heartbeat — when DIA's view of the share agrees within the band.
+ *
+ * @param name A key of `POOL_GATES`, as the pages show it.
+ */
+const pool = (name: keyof typeof POOL_GATES): Feed => ({
+  id: name.toLowerCase(),
+  symbol: name,
+  assetId: keccak256(toBytes(name)),
+  source: "ema",
+  pool: name,
+  kind: "price",
+  unit: "USD",
+  reads: "EMA oracle, the share in HOLLAR over 10 minutes, HOLLAR at $1; DIA vetoes",
+  oracle: POOL_GATES[name].gate,
+  icon: POOL_GATES[name].asset,
+});
+
+/** The HOLLAR pool shares the money market prices by. */
+export const POOL_FEEDS: Feed[] = (Object.keys(POOL_GATES) as (keyof typeof POOL_GATES)[]).map(pool);
+
+/** Every feed the pages show: the relays', DIA's keys and the pool shares, each through its gate. */
+export const FEEDS: Feed[] = [...RELAYED, ...DIA_FEEDS, ...POOL_FEEDS];
 
 /**
  * A feed by its page id.

@@ -5,16 +5,20 @@ import { DIA, ORACLE, ORACLE_ROUTES } from "../../deployments";
 import { deliveredUpTo, overview, RANGES, series, updatesOf } from "./db";
 import { type Feed, feed, FEEDS } from "./feeds";
 
-/** Where a feed's updates land: its receiver — for a DIA feed, its gate on Hydration. */
+/** Where a feed's updates land: its receiver — for a gated feed, its gate on Hydration. */
 const receiverOf = (f: Feed) =>
-  f.source === "dia"
+  f.source === "dia" || f.source === "ema"
     ? { chain: "hydration", address: f.oracle }
     : f.route
       ? ORACLE_ROUTES[f.route].receiver
       : ORACLE[f.source].receiver;
 
-/** Who publishes a feed's updates: its relay's emitter — for a DIA feed, DIA's oracle. */
-const emitterOf = (f: Feed) => (f.source === "dia" ? DIA[f.dia!].oracle : ORACLE[f.source].emitter);
+/**
+ * Who publishes a feed's updates: its relay's emitter — for a DIA feed, DIA's oracle. An EMA has no
+ * publisher; its gate reads it.
+ */
+const emitterOf = (f: Feed) =>
+  f.source === "ema" ? null : f.source === "dia" ? DIA[f.dia!].oracle : ORACLE[f.source].emitter;
 
 /**
  * Register the feeds read API: every feed at a glance, one feed's chart, and its updates.

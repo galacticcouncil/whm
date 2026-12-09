@@ -47,7 +47,8 @@ export async function prune(): Promise<number> {
  * Where an update stands. A publish the receiver never wrote is pending while it could still land,
  * and expired once the receiver would refuse it. A DIA round its gate never wrote was superseded
  * when DIA wrote again before the keeper could poke it, and refused once the keeper had the time —
- * which takes `next_time`, the feed's next round.
+ * which takes `next_time`, the feed's next round. A pool share's rows are its gate's pokes, so they
+ * are only ever delivered.
  */
 const STATUS = `CASE WHEN state = 'delivered' THEN 'delivered'
                      WHEN source_chain = 'dia' AND next_time - vaa_time < ${KEEPER_S} THEN 'superseded'
