@@ -35,9 +35,12 @@ export function fmt(raw, feed) {
   if (feed.kind === "rate") {
     return n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 6 });
   }
-  return n >= 1
+  // stables and pool shares move in bps: cents would hide every move they make
+  return n >= 10
     ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    : `$${n.toLocaleString("en-US", { maximumSignificantDigits: 4 })}`;
+    : n >= 1
+      ? `$${n.toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 })}`
+      : `$${n.toLocaleString("en-US", { maximumSignificantDigits: 4 })}`;
 }
 
 /**

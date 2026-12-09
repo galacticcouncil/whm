@@ -114,7 +114,7 @@
             <div class="stat-card"><span class="k">Updated</span><span class="v">${latest ? esc(agoLong(latest.deliveredAt)) : "never"}</span>
               <span class="s">${latest ? esc(at(latest.deliveredAt)) : "nothing written to the oracle yet"}</span></div>
             <div class="stat-card"><span class="k">Updates</span><span class="v">${f.updates24h} · 24H</span>
-              <span class="s">written to the oracle · ${f.published24h} published</span></div>
+              <span class="s">written to the oracle${f.source === "ema" ? "" : ` · ${f.published24h} published`}</span></div>
             ${checkCard(f, latest)}
           </div>
           <div class="detail-card">
