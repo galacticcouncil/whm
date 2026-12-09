@@ -73,8 +73,10 @@ const FROM = {
     utxoZec: 15_901_846n,
     /** IntentDispatcher's deploy. */
     intentsV2: 17_111_592n,
+    /** The first GatedOracle's deploy: each gate's seed is its first price. */
+    gates: 17_958_708n,
     /** The gate keeper's first poke: a DIA round before it had nobody to copy it. */
-    gates: 17_959_325n,
+    dia: 17_959_325n,
   },
   ethereum: {
     ntt: FROM_CHAIN.ethereum,
@@ -326,15 +328,15 @@ const ORACLES: Watch[] = [
 /**
  * The money market's gated oracles on Hydration: every DIA write to the contracts its adapters read
  * — the flow keeps the keys it prices by — and every poke of a `GatedOracle`, a DIA key's or a HOLLAR
- * pool share's. DIA is read from the keeper's first poke, so a round is only ever judged against a
- * gate somebody was keeping.
+ * pool share's, from its seed. DIA is read from the keeper's first poke, so a round is only ever
+ * judged against a gate somebody was keeping.
  */
 function gatedOracles(): Watch[] {
   return [
     {
       chain: "hydration",
       role: "dia-oracle",
-      from: FROM.hydration.gates,
+      from: FROM.hydration.dia,
       at: [...new Set(Object.values(DIA).map((d) => d.oracle))],
     },
     {

@@ -8,7 +8,7 @@ import { DIA, ORACLE, ORACLE_ROUTES } from "../../deployments";
 import { vaaId } from "../../ingest/vaa";
 import type { Flow, LogEvent } from "../../types";
 
-import { OracleUpdateEvt, PokedEvt, PriceReceivedEvt } from "./abi";
+import { OracleUpdateEvt, PokedEvt, PriceReceivedEvt, PriceUpdatedEvt } from "./abi";
 import { DIA_FEEDS, POOL_FEEDS } from "./feeds";
 
 /** Each relay's emitter as the VAA names it — 32 bytes — by source chain. */
@@ -176,6 +176,37 @@ interface Poked {
   sourceUpdatedAt: bigint;
 }
 
+interface Stored {
+  roundId: bigint;
+  answer: bigint;
+  timestamp: bigint;
+}
+
+/**
+ * A gate's seed: the price it was deployed with, a delivery of its own at the deploy's block time —
+ * or null for a poke's round, which `Poked` delivers, and for a contract that is not one of the gates.
+ *
+ * @param a The decoded `PriceUpdated`.
+ * @param ev The event.
+ */
+function seeded(a: Stored, ev: LogEvent) {
+  const g = GATE_OF.get(ev.address.toLowerCase());
+  if (!g || a.roundId !== 1n) return null;
+  return {
+    key: key(g.source, g.assetId, a.timestamp),
+    patch: {
+      source_chain: g.source,
+      asset_id: g.assetId,
+      vaa_time: a.timestamp.toString(),
+      action: 1,
+      value: (a.answer * DIA_SCALE).toString(),
+      dest_chain: ev.chain,
+      receiver: ev.address.toLowerCase(),
+      delivered: ev.ref,
+    },
+  };
+}
+
 /**
  * A DIA write's row — or null for a key the money market does not read, or one written to a
  * contract its adapter does not read.
@@ -216,7 +247,7 @@ const emitterOf = (a: Publish) => `0x${a.emitter}`;
  * `GatedOracle`'s `Poked` the delivery, keyed by the DIA timestamp both carry. A round never poked
  * was refused by the gate — or superseded before the keeper came round. A pool share's gate reads
  * an EMA, whose round is the block: nothing publishes it, so its pokes are delivered rows under `ema`,
- * keyed by the poke's block time.
+ * keyed by the poke's block time. Either gate's first price is the seed it was deployed with.
  */
 export const updates: Flow = {
   name: "oracle",
@@ -296,6 +327,13 @@ export const updates: Flow = {
         receiver: ev.address.toLowerCase(),
         delivered: ev.ref,
       }),
+    },
+    {
+      role: "gated-oracle",
+      abi: PriceUpdatedEvt,
+      state: "delivered",
+      key: (a: Stored, ev: LogEvent) => seeded(a, ev)?.key ?? null,
+      patch: (a: Stored, ev: LogEvent) => seeded(a, ev)!.patch,
     },
     {
       role: "oracle-receiver",

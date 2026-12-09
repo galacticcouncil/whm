@@ -17,3 +17,11 @@ export const OracleUpdateEvt = parseAbiItem(
 export const PokedEvt = parseAbiItem(
   "event Poked(uint80 indexed roundId, int256 price, uint256 sourceUpdatedAt)",
 );
+
+/**
+ * `ManagedOracle`, which a `GatedOracle` is — a price stored. Round 1 is the gate's seed, the source's
+ * round it was deployed with; every later one is a poke, which `Poked` names.
+ */
+export const PriceUpdatedEvt = parseAbiItem(
+  "event PriceUpdated(uint80 indexed roundId, int256 answer, uint256 timestamp)",
+);

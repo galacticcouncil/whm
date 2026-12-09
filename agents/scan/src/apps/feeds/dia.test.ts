@@ -57,3 +57,13 @@ test("a pool share's poke is a delivered row of its own under ema", async () => 
 test("a poke of a gate the money market does not read is dropped", async () => {
   assert.equal(await poked.key(poke, gateEv("0x467654642B455C732a56c1a3F4E661F2Dc368332"), null as never), null);
 });
+
+const stored = updates.legs.find((l) => l.role === "gated-oracle" && l.abi?.name === "PriceUpdated")!;
+
+test("a gate's seed is its first delivery, at the deploy's block time; a poke's round is Poked's", async () => {
+  const gate = gateEv("0x0Ab549550478217a0278Fc537910938Fd5dDBAEb");
+  const seed = { roundId: 1n, answer: 100_009_530n, timestamp: 1_796_846_268n };
+  assert.equal(await stored.key(seed, gate, null as never), `dia:${keccak256(toBytes("USDC/USD"))}:1796846268`);
+  assert.equal(stored.patch(seed, gate).value, "1000095300000000000");
+  assert.equal(await stored.key({ ...seed, roundId: 2n }, gate, null as never), null);
+});

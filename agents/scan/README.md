@@ -333,7 +333,8 @@ Hydration, Hydration into Robinhood (`ORACLE` in `deployments.ts`; feeds in
   `GatedOracle` `Poked` the delivery, keyed by the DIA timestamp both carry. A gate copies a round
   only when it is newer and within its band of a Hydration EMA, so a round never poked is
   **refused** once the keeper has had two minutes, or **superseded** when DIA wrote again first.
-  Both are read from `FROM.hydration.gates`, the keeper's first poke.
+  DIA is read from the keeper's first poke (`FROM.hydration.dia`), the gates from their deploy
+  (`FROM.hydration.gates`): a gate's seed — round 1 of its `PriceUpdated` — is its first delivery.
 - The HOLLAR pool shares ride it under `ema` (`POOL_GATES` in `deployments.ts`): each share's
   `GatedOracle` copies its 10-min EMA in HOLLAR (HOLLAR at $1), which DIA can only veto. An EMA has
   no round of its own and publishes nothing, so a share's rows are its gate's pokes — on a move or a
