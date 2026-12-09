@@ -9,10 +9,9 @@
     "./migration": "./migration/index.ts",
     "./near": "./near/index.ts",
     "./wormhole": "./wormhole/index.ts",
-    "./discord": "./discord/index.ts",
-    "./relay": "./relay/index.ts"
+    "./discord": "./discord/index.ts"
   },
   "scripts": {
-    "test": "node --import tsx --test 'discord/**/*.test.ts' 'evm/**/*.test.ts' 'relay/**/*.test.ts'"
+    "test": "node --import tsx --test 'discord/**/*.test.ts' 'evm/**/*.test.ts'"
   }
 }

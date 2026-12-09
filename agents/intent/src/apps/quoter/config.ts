@@ -1,9 +1,8 @@
 import type { Address } from "viem";
 
-import { intents } from "@whm/common/relay";
-
 import { optionalBigint, required } from "../../env";
 import type { EthConfig } from "./chains/ethereum";
+import type { LevelMode } from "./gas-level";
 
 export const APP_NAME = "quoter";
 
@@ -12,12 +11,15 @@ const WORMHOLE_CORE_ETHEREUM = "0x98f3c9e6E3fAce36bAAd05FE09d375Ef1464288B";
 
 /**
  * Intents v2 quotes (`/v2/relay-fee`) price gas at a level, not at spot — see
- * docs/intents-v2/relayer.md. The floor is shared with the relayer (`@whm/common/relay`), which
- * relays at a loss only ceilings at or above the floor fee.
+ * docs/intents-v2/relayer.md.
  */
 export const intentsV2 = {
-  /** The lowest level, wei. */
-  floorWei: intents.FLOOR_WEI,
+  /** How the 7-day window's hours set the level. */
+  levelMode: "average" as LevelMode,
+  /** The lowest level, wei (0.3 gwei): a very quiet week still prices a fee an ordinary hour fits. */
+  floorWei: 300_000_000n,
+  /** The margin on every v2 quote, bps: the relayer's earnings and the room above the level a relay fits in. */
+  marginBps: 2_000n,
   /** Hours are clipped at this multiple of the median hour; spot above this multiple of the level is a spike. */
   spikeFactor: 5n,
   /** How often new blocks are read into the 7-day window. */

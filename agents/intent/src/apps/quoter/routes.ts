@@ -1,7 +1,5 @@
 import type { FastifyInstance } from "fastify";
 
-import { intents } from "@whm/common/relay";
-
 import log from "../../logger";
 import { config } from "./config";
 import { isSpike, type Level } from "./gas-level";
@@ -22,6 +20,8 @@ export interface IntentsV2 {
   quoter: IntentsV2Quoter;
   level: { level(): Level | undefined };
   spikeFactor: bigint;
+  /** The margin on every v2 quote, bps. */
+  marginBps: bigint;
 }
 
 /**
@@ -96,11 +96,11 @@ export function routes(chains: Record<string, ChainQuoter>, intentsV2: IntentsV2
 
     // Intents v2: a fixed fee per tranche on Ethereum, priced at the 7-day gas level rather than the
     // moment's gas — so a TWAP's ceiling is not set by when it was scheduled. A spike does not change
-    // the fee, only how soon the first tranches go; `spike` says so for the SDK to warn.
+    // the fee, only how soon tranches go: the response carries the gas, level and spot the SDK
+    // needs to tell whether an order would wait.
     app.get("/v2/relay-fee", async (req, reply) => {
-      // Fixed, not the caller's: the relayer's floor-fee check assumes this margin, so a caller could
-      // otherwise price its own orders out of loss cover.
-      const margin = intents.MARGIN_BPS;
+      // Fixed, not the caller's: every v2 order is priced alike.
+      const margin = intentsV2.marginBps;
       const level = intentsV2.level.level();
       if (!level) return reply.code(503).send({ error: "gas history loading" });
 

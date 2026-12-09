@@ -11,8 +11,14 @@ export const WINDOW_BLOCKS = 7 * 24 * BLOCKS_PER_HOUR;
 /** Blocks per `eth_feeHistory` call — the most nodes serve. */
 const FEE_HISTORY_BLOCKS = 1024;
 
-/** Where the level came from: the clipped average, or the floor above it. */
-export type Basis = "average" | "floor";
+/**
+ * How the window's hours set the level: their clipped average, or their 75th or 90th percentile. A
+ * higher level costs the user more per tranche and leaves fewer tranches waiting for gas to drop.
+ */
+export type LevelMode = "average" | "p75" | "p90";
+
+/** Where the level came from: the mode, or the floor above it. */
+export type Basis = LevelMode | "floor";
 
 /** The gas price a quote is priced at. */
 export interface Level {
@@ -34,6 +40,17 @@ export function median(xs: bigint[]): bigint {
   const s = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2n;
+}
+
+/**
+ * @param xs Values; not modified.
+ * @param pct The percentile, 0–100.
+ * @returns The sorted value at index ⌊pct × n / 100⌋, the last at most; 0 for none.
+ */
+export function percentile(xs: bigint[], pct: number): bigint {
+  if (xs.length === 0) return 0n;
+  const s = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return s[Math.min(s.length - 1, Math.floor((pct * s.length) / 100))]!;
 }
 
 /**
@@ -69,15 +86,17 @@ export function clippedAverage(medians: bigint[], spikeFactor: bigint): bigint {
  *
  * @param baseFees Base fee per block over the window, oldest first.
  * @param floorWei The lowest level, wei.
- * @param spikeFactor The hourly clip.
+ * @param spikeFactor The hourly clip, for the average.
+ * @param mode How the hours set the level.
  * @returns The level.
  */
-export function levelOf(baseFees: bigint[], floorWei: bigint, spikeFactor: bigint): Level {
+export function levelOf(baseFees: bigint[], floorWei: bigint, spikeFactor: bigint, mode: LevelMode): Level {
   const medians = hourlyMedians(baseFees);
-  const avg = clippedAverage(medians, spikeFactor);
+  const wei =
+    mode === "average" ? clippedAverage(medians, spikeFactor) : percentile(medians, mode === "p75" ? 75 : 90);
   return {
-    wei: avg > floorWei ? avg : floorWei,
-    basis: avg > floorWei ? "average" : "floor",
+    wei: wei > floorWei ? wei : floorWei,
+    basis: wei > floorWei ? mode : "floor",
     medianWei: median(medians),
     hours: medians.length,
   };
@@ -96,6 +115,7 @@ export function isSpike(spotWei: bigint, level: bigint, spikeFactor: bigint): bo
 export interface GasLevelConfig {
   floorWei: bigint;
   spikeFactor: bigint;
+  mode: LevelMode;
   /** How often new blocks are read in, ms. */
   refreshMs: number;
   /** Blocks averaged over; 7 days unless a test says otherwise. */
@@ -155,7 +175,7 @@ export class GasLevel {
       this.last = newest;
     }
     if (this.fees.length > this.window) this.fees = this.fees.slice(this.fees.length - this.window);
-    this.current = levelOf(this.fees, this.cfg.floorWei, this.cfg.spikeFactor);
+    this.current = levelOf(this.fees, this.cfg.floorWei, this.cfg.spikeFactor, this.cfg.mode);
   }
 
   /** Load, retrying until it succeeds, then keep refreshing. Resolves once loaded. */

@@ -33,7 +33,7 @@ function server(level: Level | undefined, spot = parseGwei("0.4")) {
     tip: async () => parseGwei("0.01"),
   };
   const app = Fastify();
-  routes({ ethereum: v1 }, { quoter, level: { level: () => level }, spikeFactor: 5n })(app);
+  routes({ ethereum: v1 }, { quoter, level: { level: () => level }, spikeFactor: 5n, marginBps: 2_000n })(app);
   return app;
 }
 

@@ -24,6 +24,7 @@ async function start(): Promise<void> {
   const level = new GasLevel(ethereum.publicClient, {
     floorWei: intentsV2.floorWei,
     spikeFactor: intentsV2.spikeFactor,
+    mode: intentsV2.levelMode,
     refreshMs: intentsV2.refreshMs,
   });
   void level.start().then(() => {
@@ -37,7 +38,7 @@ async function start(): Promise<void> {
 
   await serve({
     name: APP_NAME,
-    routes: routes(chains, { quoter: ethereum, level, spikeFactor: intentsV2.spikeFactor }),
+    routes: routes(chains, { quoter: ethereum, level, spikeFactor: intentsV2.spikeFactor, marginBps: intentsV2.marginBps }),
     status: async () => ({
       intentsV2: (() => {
         const l = level.level();

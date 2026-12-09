@@ -60,13 +60,13 @@ export interface RelayFeeQuoteV2 {
   /// The level plus the tip now.
   gasPriceWei: string;
   costNativeWei: string;
-  /// The shared margin (`@whm/common/relay`), the same on every v2 quote.
+  /// The quoter's margin, the same on every v2 quote.
   marginBps: string;
-  /// The base fee the quote is priced at: the 7-day clipped average, or the floor.
+  /// The base fee the quote is priced at: the 7-day level (`basis`), or the floor.
   levelGasPriceWei: string;
   /// The base fee now, for reference.
   spotGasPriceWei: string;
-  basis: "average" | "floor";
+  basis: "average" | "p75" | "p90" | "floor";
   /// Spot is above the spike factor × the level: the fee holds, but the first tranches may wait
   /// until gas drops.
   spike: boolean;

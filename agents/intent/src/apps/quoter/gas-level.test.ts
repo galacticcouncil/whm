@@ -11,6 +11,7 @@ import {
   isSpike,
   levelOf,
   median,
+  percentile,
   WINDOW_BLOCKS,
   type FeeHistoryClient,
 } from "./gas-level";
@@ -40,7 +41,7 @@ test("an hour's median ignores its few busiest blocks", () => {
 
 test("a 4-hour 100-gwei spike in a 0.5-gwei week barely moves the level", () => {
   const week = [...flat(164, parseGwei("0.5")), ...flat(4, 100n * GWEI)];
-  const level = levelOf(week, FLOOR, 5n);
+  const level = levelOf(week, FLOOR, 5n, "average");
   // Each spike hour counts at 5 × the median hour (2.5 gwei), not 100.
   assert.equal(level.wei, (164n * parseGwei("0.5") + 4n * parseGwei("2.5")) / 168n);
   assert.equal(level.basis, "average");
@@ -49,12 +50,29 @@ test("a 4-hour 100-gwei spike in a 0.5-gwei week barely moves the level", () => 
 });
 
 test("a quiet week is priced at the floor", () => {
-  const level = levelOf(flat(168, parseGwei("0.1")), FLOOR, 5n);
+  const level = levelOf(flat(168, parseGwei("0.1")), FLOOR, 5n, "average");
   assert.deepEqual([level.wei, level.basis, level.medianWei], [FLOOR, "floor", parseGwei("0.1")]);
 });
 
 test("clipping is at the factor × the median hour", () => {
   assert.equal(clippedAverage([1n, 1n, 1n, 100n], 5n), (1n + 1n + 1n + 5n) / 4n);
+});
+
+test("a percentile is the sorted value at ⌊p × n⌋", () => {
+  const hours = Array.from({ length: 168 }, (_, i) => BigInt(i + 1));
+  assert.equal(percentile(hours, 75), 127n);
+  assert.equal(percentile(hours, 90), 152n);
+  assert.equal(percentile([5n], 90), 5n);
+  assert.equal(percentile([], 75), 0n);
+});
+
+test("p75 and p90 price at the window's busier hours, unclipped", () => {
+  // 120 hours at 0.4 gwei, 30 at 1, 18 at 50: the clip never touches a percentile.
+  const week = [...flat(120, parseGwei("0.4")), ...flat(30, GWEI), ...flat(18, 50n * GWEI)];
+  assert.deepEqual([levelOf(week, FLOOR, 5n, "p75").wei, levelOf(week, FLOOR, 5n, "p75").basis], [GWEI, "p75"]);
+  assert.equal(levelOf(week, FLOOR, 5n, "p90").wei, 50n * GWEI);
+  // Below the floor, the floor still wins.
+  assert.equal(levelOf(flat(168, parseGwei("0.1")), FLOOR, 5n, "p90").basis, "floor");
 });
 
 test("spot above the factor × the level is a spike", () => {
@@ -89,7 +107,7 @@ function chain(head: { n: bigint }) {
 test("the window loads in 1024-block reads, then tops up and drops its oldest", async () => {
   const head = { n: 10_000n };
   const { client, calls } = chain(head);
-  const level = new GasLevel(client, { floorWei: 0n, spikeFactor: 1_000n, refreshMs: 60_000, windowBlocks: 2_000 });
+  const level = new GasLevel(client, { floorWei: 0n, spikeFactor: 1_000n, mode: "average", refreshMs: 60_000, windowBlocks: 2_000 });
   assert.equal(level.ready, false);
 
   await level.refresh();
