@@ -209,6 +209,52 @@ export function coefficientOf(oracle) {
   return coefficients.get(oracle);
 }
 
+/** One `eth_call` on Hydration, its result hex — null when it reverts or the node fails. */
+const hydrationCall = (to, data) =>
+  fetch(HYDRATION_RPC, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }),
+  })
+    .then((r) => r.json())
+    .then((j) => (j.result && j.result !== "0x" ? j.result : null))
+    .catch(() => null);
+
+/** `checkOf` reads by oracle, one per page load. */
+const checks = new Map();
+
+/**
+ * A checked oracle's gate, read straight from Hydration: the feed it checks against, what that feed
+ * answers now (18 decimals, as a row's value), the band in bps, and a GatedOracle's source — null
+ * for an oracle a pusher writes. Null for an oracle with no check — or none set.
+ *
+ * @param {string} oracle The oracle's address.
+ * @returns {Promise<{feed: string, price: string|null, bps: number, source: string|null}|null>}
+ */
+export function checkOf(oracle) {
+  if (!checks.has(oracle)) {
+    checks.set(
+      oracle,
+      Promise.all([
+        hydrationCall(oracle, "0x261e5636"), // checkOracle()
+        hydrationCall(oracle, "0x8fc3047d"), // checkPrice()
+        hydrationCall(oracle, "0xf40a1cbf"), // maxDiffBps()
+        hydrationCall(oracle, "0x67e828bf"), // source()
+      ]).then(([feed, price, bps, source]) => {
+        if (!feed || !bps || BigInt(feed) === 0n) return null;
+        const ok = price && BigInt(price.slice(0, 66)) !== 0n;
+        return {
+          feed: `0x${feed.slice(-40)}`,
+          price: ok ? (BigInt.asIntN(256, BigInt(`0x${price.slice(66, 130)}`)) * 10n ** 10n).toString() : null,
+          bps: Number(BigInt(bps)),
+          source: source ? `0x${source.slice(-40)}` : null,
+        };
+      }),
+    );
+  }
+  return checks.get(oracle);
+}
+
 /**
  * A raw value as a discounted oracle holds it: × coefficient / 1e8.
  *
@@ -241,6 +287,20 @@ const CHAINS = {
           ? `${HYDRATION_EXPLORER}/extrinsic/${r.extrinsic}`
           : `${HYDRATION_EXPLORER}/event/${r.blockNumber}-${r.logIndex}`,
     addr: (a) => `${HYDRATION_EXPLORER}/account/${encodeURIComponent(a)}`,
+  },
+  // DIA's oracles live on Hydration, so its links are Hydration's.
+  dia: {
+    label: "DIA",
+    c: ["#6c3ff5", "#3d1fa3"],
+    tx: (r) => CHAINS.hydration.tx(r),
+    addr: (a) => CHAINS.hydration.addr(a),
+  },
+  // Hydration's EMA oracle, behind a pool share's gate: links are Hydration's too.
+  ema: {
+    label: "EMA",
+    c: ["#16a34a", "#0f5f2e"],
+    tx: (r) => CHAINS.hydration.tx(r),
+    addr: (a) => CHAINS.hydration.addr(a),
   },
   ethereum: {
     label: "Ethereum",
@@ -709,6 +769,18 @@ const STATUS = {
     label: "Closed",
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor"/></svg>',
   },
+  // A DIA round its GatedOracle never wrote: out of its band, or found no keeper — or DIA wrote
+  // again first.
+  refused: {
+    cls: "fail",
+    label: "Refused",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>',
+  },
+  superseded: {
+    cls: "expired",
+    label: "Superseded",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>',
+  },
   expired: {
     cls: "expired",
     label: "Expired",
@@ -752,7 +824,7 @@ export function orderState(order) {
  *
  * @param {string} status `completed`, `pending`, `held`, `failed` — an intents v2 trade's `closing`, `closed` —
  *   or an oracle update's
- *   `delivered`, `expired`.
+ *   `delivered`, `expired` — or a DIA round's `refused`, `superseded`.
  * @param {{compact?: boolean, title?: string}} [opts]
  */
 export function statusBadge(status, opts = {}) {
