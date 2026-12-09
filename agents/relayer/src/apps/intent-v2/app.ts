@@ -32,7 +32,6 @@ import {
   BLOCKS_PER_DAY,
   FROM_SEQUENCE,
   INITIAL_POOL,
-  MAX_COST_MULTIPLE,
   POOL_FROM_BLOCK,
   RETRIES,
   RETRY_BASE_MS,
@@ -44,16 +43,12 @@ import {
   WATCH_INTERVAL_MS,
 } from "./config";
 import { forwardOf, type Forward } from "./forward";
-import { decide, type Limits, type WaitReason } from "./limits";
 import { giveUpAlert } from "./middleware";
 import { createPool } from "./pool";
 import { createDaily, othersSince, type StatusRedis } from "./status";
 import { orderView, vaaId } from "./utils";
 import { route } from "./routes";
 import { createWatcher } from "./watch";
-
-/** When an order may be relayed above its ceiling. */
-const LIMITS: Limits = { maxCostMultiple: MAX_COST_MULTIPLE };
 
 /**
  * Intents v2 — the dispatcher on Hydration bridges WETH to the IntentForwarder over NTT, with the
@@ -64,9 +59,8 @@ const LIMITS: Limits = { maxCostMultiple: MAX_COST_MULTIPLE };
  * One VAA carries everything, so nothing is paired and the source transaction is never read — the
  * order is relayed the moment the spy delivers it, or the first block gas allows after that.
  *
- * The fee claimed is always the order's whole ceiling. Within it, the relay goes at once and the
- * margin feeds a pool; above it, the pool covers the loss for an honestly priced order within
- * bounded cost, and otherwise the order waits (docs/intents-v2/relayer.md).
+ * The fee claimed is always the order's whole ceiling. An order is relayed only while that covers
+ * what relaying it costs; above it, it waits for the first block gas allows (docs/intents-v2/relayer.md).
  */
 async function start(): Promise<void> {
   const { transceiver, dispatcher, forwarder } = route();
@@ -208,40 +202,25 @@ async function start(): Promise<void> {
   }
 
   /**
-   * Relay an order at this cost if the limits allow it: within its ceiling always, above it when
-   * `decide` allows and the margin pool covers the loss. Claims the whole ceiling either way.
+   * Relay an order if its ceiling covers what relaying it costs now, claiming the whole ceiling.
    *
    * @param vaa The settlement.
    * @param order Its forwarding instruction.
-   * @param gas The relay's gas.
    * @param cost What the relay costs now, wei.
    * @param log The order's logger.
-   * @returns Null once submitted (or found done), else why it waits.
+   * @returns Whether it was submitted (or found submitted); false while it waits for gas to drop.
    * @throws When the submission fails for a reason not proven done.
    */
-  async function relay(
-    vaa: ParsedVaa,
-    order: Forward,
-    gas: bigint,
-    cost: bigint,
-    log: typeof logger,
-  ): Promise<WaitReason | null> {
+  async function relay(vaa: ParsedVaa, order: Forward, cost: bigint, log: typeof logger): Promise<boolean> {
     const sequence = settlementSequence(vaa.payload);
     const ceiling = order.maxRelayFee;
     // The watcher and the engine's retry may reach the same order at once; one submission is enough.
-    if (recentlySent(sequence)) return null;
-
-    const decision = decide({ cost, ceiling, gas }, LIMITS);
-    if (!decision.relay) return decision.reason;
-    if (decision.loss > 0n && !(await pool.reserve(sequence, decision.loss))) {
-      alerter.alert("pool", "pool-empty", alerts.poolEmpty(await pool.balance(), decision.loss));
-      return "pool";
-    }
-    if (decision.loss > 0n) alerter.clear("pool");
+    if (recentlySent(sequence)) return true;
+    if (cost > ceiling) return false;
 
     log.info(
       `Order ${sequence}: ${settlementAmount(vaa.payload, 18)} wei -> ${order.depositAddress}, ` +
-        `fee ${ceiling}, cost ${cost} (${decision.loss > 0n ? `loss ${decision.loss} from the pool` : `margin ${ceiling - cost}`})`,
+        `fee ${ceiling}, cost ${cost} (margin ${ceiling - cost})`,
     );
     sent.set(sequence, Date.now());
     try {
@@ -251,12 +230,11 @@ async function start(): Promise<void> {
         submit: (n) => forward(vaa.bytes, ceiling, n),
       });
     } catch (e) {
-      pool.release(sequence);
       sent.delete(sequence);
       throw e;
     }
     alerter.clear(`order:${sequence}`);
-    return null;
+    return true;
   }
 
   /**
@@ -297,7 +275,7 @@ async function start(): Promise<void> {
             return true;
           }
         }
-        return (await relay(vaa, order, measured, measured * gasPrice, log)) === null;
+        return relay(vaa, order, measured * gasPrice, log);
       },
     });
   }
@@ -306,8 +284,8 @@ async function start(): Promise<void> {
    * Decide what to do with one settlement VAA.
    *
    * `next()` acks it: not ours, or already forwarded. Throwing hands it back for another attempt with
-   * backoff, for what resolves on its own — the inbound rate limit releasing it, gas falling within
-   * the limits, the exclusive window lapsing for a relayer outside it. An order waiting on gas is
+   * backoff, for what resolves on its own — the inbound rate limit releasing it, gas falling under
+   * the ceiling, the exclusive window lapsing for a relayer outside it. An order waiting on gas is
    * also handed to the watcher, which relays it the first block it may.
    */
   async function handle(ctx: RelayerCtx, next: Next): Promise<void> {
@@ -353,18 +331,17 @@ async function start(): Promise<void> {
     }
 
     const cost = gas * gasPrice;
-    const reason = await relay(vaa, order, gas, cost, log);
-    if (reason === null) {
+    if (await relay(vaa, order, cost, log)) {
       watcher.remove(key);
       return next();
     }
 
     watch(vaa, order, log, gas);
     const message =
-      `Order ${sequence} waiting (${reason}, attempt ${attempt}/${RETRIES}): ` +
+      `Order ${sequence} waiting (attempt ${attempt}/${RETRIES}): ` +
       `cost ${cost} > ceiling ${order.maxRelayFee}; checking every block`;
     log.warn(message);
-    if (late) alerter.alert(key, "waiting", alerts.waiting(orderView(vaa, order), cost, reason, Date.now(), windowS));
+    if (late) alerter.alert(key, "waiting", alerts.waiting(orderView(vaa, order), cost, Date.now(), windowS));
     throw new Error(message);
   }
 

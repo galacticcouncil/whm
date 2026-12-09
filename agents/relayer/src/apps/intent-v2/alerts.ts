@@ -9,18 +9,10 @@ import {
 } from "@whm/common/discord";
 
 import type { Forward } from "./forward";
-import type { WaitReason } from "./limits";
 import type { PoolWindow } from "./pool";
 
 /** The alerts' component. */
 const COMPONENT = "intent-relayer";
-
-/** Why an order waits, as an alert says it. */
-const WAIT_REASONS: Record<WaitReason, string> = {
-  "below-floor": "The order's ceiling is below the quoter's floor fee, so it is relayed only within it",
-  multiple: "Ethereum gas costs more than the most the relayer pays for an order with this ceiling",
-  pool: "Ethereum gas costs more than the ceiling and the margin pool cannot cover the difference",
-};
 
 /** One order, as the alerts show it. */
 export interface OrderView {
@@ -44,7 +36,7 @@ function eth(wei: bigint): string {
 
 /** The relayer's day, as the daily status shows it. All amounts wei. */
 export interface StatusView {
-  /** The pool now, net of reservations. */
+  /** The pool now. */
   pool: bigint;
   initial: bigint;
   /** Σ fee − cost of our relays since the pool's start block. */
@@ -112,7 +104,6 @@ export const alerts = {
   /**
    * @param o The order.
    * @param cost What relaying it costs now, wei.
-   * @param reason Why it is not relayed at that cost.
    * @param nowMs Now, unix ms.
    * @param exclusiveWindowS The forwarder's `exclusiveWindow`, seconds.
    * @returns The alert.
@@ -120,34 +111,16 @@ export const alerts = {
   waiting: (
     o: OrderView,
     cost: bigint,
-    reason: WaitReason,
     nowMs: number,
     exclusiveWindowS: number,
   ): Embed => ({
     component: COMPONENT,
     action: "waiting on gas",
     level: "warn",
-    details: `${WAIT_REASONS[reason]} — checked every block until gas drops`,
+    details: "Ethereum gas costs more than the order's ceiling — checked every block until gas drops",
     fields: [
       ["Cost now", eth(cost)],
       ...orderFields(o, nowMs, exclusiveWindowS),
-    ],
-  }),
-
-  /**
-   * @param pool What the margin pool holds, wei.
-   * @param loss The loss an order needed covered, wei.
-   * @returns The alert.
-   */
-  poolEmpty: (pool: bigint, loss: bigint): Embed => ({
-    component: COMPONENT,
-    action: "margin pool empty",
-    level: "warn",
-    details:
-      "Orders above their ceiling wait until gas drops — the margin earned so far cannot cover more relays at a loss",
-    fields: [
-      ["Pool", eth(pool)],
-      ["Needed", eth(loss)],
     ],
   }),
 

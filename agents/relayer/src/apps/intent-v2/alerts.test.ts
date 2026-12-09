@@ -19,8 +19,7 @@ const order: OrderView = {
 test("every relayer alert is headed intent-relayer [action], with its level", () => {
   const now = (SENT_S + 3_600) * 1000;
   const heads = [
-    alerts.waiting(order, 400_000_000_000_000n, "pool", now, 3_600),
-    alerts.poolEmpty(10_000_000_000_000n, 250_000_000_000_000n),
+    alerts.waiting(order, 400_000_000_000_000n, now, 3_600),
     alerts.notDeliverable(order, "SettlementNotReleased", now, 3_600),
     alerts.gaveUp(order, "fee 4e14 > ceiling 1.5e14", 26, now, 3_600),
     alerts.noForward(4211n, VAA_ID),
@@ -30,7 +29,6 @@ test("every relayer alert is headed intent-relayer [action], with its level", ()
   ].map((a) => [a.component, a.action, a.level]);
   assert.deepEqual(heads, [
     ["intent-relayer", "waiting on gas", "warn"],
-    ["intent-relayer", "margin pool empty", "warn"],
     ["intent-relayer", "not deliverable", "warn"],
     ["intent-relayer", "gave up", "error"],
     ["intent-relayer", "no forwarding instruction", "error"],
@@ -59,11 +57,9 @@ test("an order shows its amounts in ETH, how long it waited, the window and its 
   assert.equal(orderFields(order, dayIn, 3_600)[3]![1], "1d");
 });
 
-test("waiting on gas, the cost now leads and the reason is said", () => {
+test("waiting on gas, the cost now leads", () => {
   const now = (SENT_S + 3_600) * 1000;
-  const a = alerts.waiting(order, 400_000_000_000_000n, "below-floor", now, 3_600);
+  const a = alerts.waiting(order, 400_000_000_000_000n, now, 3_600);
   assert.deepEqual(a.fields![0], ["Cost now", "0.0004 ETH"]);
-  assert.match(a.details!, /below the quoter's floor fee/);
-  assert.match(alerts.waiting(order, 1n, "multiple", now, 3_600).details!, /the most the relayer pays/);
-  assert.match(alerts.waiting(order, 1n, "pool", now, 3_600).details!, /margin pool cannot cover/);
+  assert.match(a.details!, /costs more than the order's ceiling/);
 });

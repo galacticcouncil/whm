@@ -53,8 +53,6 @@ export interface PoolStats {
   /** Σ fee − cost of our relays read so far, wei. */
   earned: bigint;
   relays: number;
-  /** Losses set aside for relays not read yet, wei. */
-  reserved: bigint;
   /** The last block read. */
   scanned: bigint;
 }
@@ -64,20 +62,6 @@ export interface Pool {
   init(): Promise<void>;
   /** @returns The pool, wei, after reading the blocks since the last read. */
   balance(): Promise<bigint>;
-  /**
-   * Set a relay's loss aside, if the pool still holds it after reading the latest blocks.
-   *
-   * @param sequence The order's transfer sequence.
-   * @param loss Its estimated loss, wei.
-   * @returns Whether it was reserved.
-   */
-  reserve(sequence: bigint, loss: bigint): Promise<boolean>;
-  /**
-   * Drop a reservation whose relay was never sent.
-   *
-   * @param sequence The order's transfer sequence.
-   */
-  release(sequence: bigint): void;
   /** @returns What the pool has counted, for logs and status. */
   stats(): PoolStats;
   /**
@@ -88,13 +72,10 @@ export interface Pool {
 }
 
 /**
- * The margin pool: what relays at a loss may spend. It starts at `initial` and moves by fee − cost
- * of each of our relays since `fromBlock`, read from chain — the fee from `RelayFeePaid`, the cost
- * from the receipt — so a restart loses nothing and every number is a real one.
- *
- * A relay at a loss reserves its estimated loss until its log is read, so several sent in one spike
- * cannot spend the same margin twice. A transaction of ours that reverted has no log: its
- * reservation stays until the process restarts, which errs on the side of a smaller pool.
+ * The margin pool, for the daily status. It starts at `initial` and moves by fee − cost of each of
+ * our relays since `fromBlock`, read from chain — the fee from `RelayFeePaid`, the cost from the
+ * receipt — so a restart loses nothing and every number is a real one. A relay is sent only within
+ * its fee, so a loss here is gas that rose between the decision and the block.
  *
  * @param deps The client, the forwarder and relayer, the starting amount and block.
  * @returns The pool.
@@ -105,13 +86,12 @@ export function createPool(deps: PoolDeps): Pool {
   let earned = 0n;
   let relays = 0;
   let scanned = fromBlock - 1n;
-  const reserved = new Map<bigint, bigint>();
   // Each relay read: its block and fee − cost. Tens a day, so kept whole.
   const history: { block: bigint; net: bigint }[] = [];
   // One scan at a time: two overlapping ones would count the same logs twice.
   let lock: Promise<unknown> = Promise.resolve();
 
-  /** Read our relays in the blocks since the last scan into `earned`, releasing their reservations. */
+  /** Read our relays in the blocks since the last scan into `earned`. */
   async function scan(): Promise<void> {
     const head = await eth.getBlockNumber();
     for (let from = scanned + 1n; from <= head; from += LOG_CHUNK) {
@@ -126,7 +106,6 @@ export function createPool(deps: PoolDeps): Pool {
       for (const r of read) earned += r.net;
       history.push(...read);
       relays += logs.length;
-      for (const log of logs) reserved.delete(log.args.transferSequence!);
       scanned = to;
     }
   }
@@ -141,35 +120,16 @@ export function createPool(deps: PoolDeps): Pool {
     return run;
   }
 
-  /** @returns The pool now, wei, net of reservations. */
-  function available(): bigint {
-    let held = 0n;
-    for (const loss of reserved.values()) held += loss;
-    return initial + earned - held;
-  }
-
   return {
     init: () => locked(scan),
 
     balance: () =>
       locked(async () => {
         await scan();
-        return available();
+        return initial + earned;
       }),
 
-    reserve: (sequence, loss) =>
-      locked(async () => {
-        await scan();
-        if (loss > available()) return false;
-        reserved.set(sequence, loss);
-        return true;
-      }),
-
-    release(sequence) {
-      reserved.delete(sequence);
-    },
-
-    stats: () => ({ initial, earned, relays, reserved: initial + earned - available(), scanned }),
+    stats: () => ({ initial, earned, relays, scanned }),
 
     since(from) {
       const w: PoolWindow = { relays: 0, margin: 0n, losses: 0n };

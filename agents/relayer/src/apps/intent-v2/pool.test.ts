@@ -69,34 +69,6 @@ test("the pool is the initial amount plus fee − cost of our relays since the s
   ]);
 });
 
-test("a reservation holds its loss until the relay's log is read", async () => {
-  const head = { n: 100n };
-  const relays: Relay[] = [];
-  const { eth } = chain(relays, head);
-  const pool = createPool({ eth, forwarder: FORWARDER, relayer: US, initial: 1_000n, fromBlock: 1n });
-  await pool.init();
-
-  assert.equal(await pool.reserve(7n, 600n), true);
-  assert.equal(await pool.balance(), 400n);
-  // A second loss the rest cannot carry is refused.
-  assert.equal(await pool.reserve(8n, 600n), false);
-
-  // The relay lands: the real loss replaces the estimate.
-  relays.push({ block: 101n, sequence: 7n, relayer: US, fee: 100n, cost: 650n });
-  head.n = 101n;
-  assert.equal(await pool.balance(), 450n);
-});
-
-test("a released reservation returns its loss", async () => {
-  const { eth } = chain([], { n: 10n });
-  const pool = createPool({ eth, forwarder: FORWARDER, relayer: US, initial: 500n, fromBlock: 1n });
-  await pool.init();
-  assert.equal(await pool.reserve(1n, 500n), true);
-  assert.equal(await pool.balance(), 0n);
-  pool.release(1n);
-  assert.equal(await pool.balance(), 500n);
-});
-
 test("overlapping reads count each relay once", async () => {
   const head = { n: 10n };
   const { eth } = chain([{ block: 5n, sequence: 1n, relayer: US, fee: 10n, cost: 4n }], head);

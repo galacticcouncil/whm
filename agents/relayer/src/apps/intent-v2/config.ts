@@ -22,8 +22,8 @@ export const RPC_ETHEREUM = rpc("ethereum", "https://eth.llamarpc.com");
 export const FROM_SEQUENCE = { [WORMHOLE.hydration]: fromSeq("hydration") };
 
 /**
- * Retry an order that is not deliverable yet or not payable yet — rate-limit queued, gas above what
- * the limits allow. Backoff is min(2^attempt * base, max): 2, 4, … 64 min, then 70 min a time,
+ * Retry an order that is not deliverable yet or not payable yet — rate-limit queued, gas above its
+ * ceiling. Backoff is min(2^attempt * base, max): 2, 4, … 64 min, then 70 min a time,
  * about 24 hours in all, long enough to wait out Ethereum's gas spikes since Dencun
  * (docs/intents-v2/relayer.md). An order waiting on gas is also re-checked every block (watch.ts).
  *
@@ -35,12 +35,9 @@ export const RETRIES = 26;
 export const RETRY_BASE_MS = 60_000;
 export const RETRY_MAX_MS = 70 * 60_000;
 
-/** A relay above an order's ceiling may cost at most this multiple of it. */
-export const MAX_COST_MULTIPLE = 1n;
-
 /**
- * The margin pool's start: the part of the relayer's funding that relays at a loss may spend. Our
- * relays since POOL_FROM_BLOCK add their fee − cost to it.
+ * The margin pool's start, for the daily status: our relays since POOL_FROM_BLOCK add their
+ * fee − cost to it.
  */
 export const INITIAL_POOL = parseEther("0.02");
 
