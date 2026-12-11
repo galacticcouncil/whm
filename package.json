@@ -36,6 +36,7 @@
     "migrate:utxo-emitter-zec": "bash sh/migrate-utxo-emitter-zec.sh",
     "migrate:utxo-withdraw-zec": "bash sh/migrate-utxo-withdraw-zec.sh",
     "migrate:utxo-withdraw-btc": "bash sh/migrate-utxo-withdraw-btc.sh",
+    "migrate:ntt-pauser": "bash sh/migrate-ntt-pauser.sh",
     "print:oracles": "bash sh/print-oracles.sh",
     "print:agents": "bash sh/print-agents.sh"
   },
