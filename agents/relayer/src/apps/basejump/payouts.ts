@@ -91,7 +91,7 @@ export interface PayoutKeeperDeps {
   /** How long to wait for a sent call's receipt before leaving it to the next tick. */
   receiptTimeoutMs: number;
   /** Alert sink for every WARN and OK message (rules in the README's alert table). */
-  notify(message: string): Promise<void>;
+  notify(message: string): Promise<unknown>;
   /**
    * The parked-check stall alert's threshold: how long the read-back scan may stay at one id below
    * the latest head without advancing (the README's alert table, "parked check stalled"). It must be
@@ -792,24 +792,3 @@ export async function landingsOf(clients: ChainClients, receivers: Address[]): P
   return [...found];
 }
 
-/**
- * A Discord webhook sink, logging only when no webhook is set.
- *
- * @param webhook The webhook URL, or undefined.
- * @returns A sender that never throws.
- */
-export function discordNotifier(webhook: string | undefined): (message: string) => Promise<void> {
-  return async (message: string) => {
-    if (!webhook) return;
-    try {
-      const res = await fetch(webhook, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: message }),
-      });
-      if (!res.ok) logger.error(`Discord notification failed: HTTP ${res.status}`);
-    } catch (e) {
-      logger.error(`Failed to send Discord notification: ${(e as Error).message}`);
-    }
-  };
-}

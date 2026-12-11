@@ -4,6 +4,7 @@ import { boot } from "../../boot";
 import { alerts, engineConfig, privateKey } from "../../config";
 import { hydrationClients, receiveMessage } from "../../clients/hydration";
 import { createApp } from "../../engine/app";
+import { notifyDiscord } from "../../engine/notify";
 import { createQueue } from "../../engine/queue";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
@@ -21,7 +22,7 @@ import {
   RETRY_MAX_MS,
   RPC_HYDRATION,
 } from "./config";
-import { createPayoutKeeper, discordNotifier, landingsOf } from "./payouts";
+import { createPayoutKeeper, landingsOf } from "./payouts";
 import { ROUTES as ALL_ROUTES, isDeployed, type BasejumpRoute } from "./routes";
 
 // A corridor whose migration has not run has no emitter to subscribe to. Skipped, loudly, rather
@@ -88,7 +89,7 @@ async function start(): Promise<void> {
       maxPerRun: QUEUED_PAYOUT_MAX_PER_RUN,
       receiptTimeoutMs: QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS,
       scanStallAfterMs: QUEUED_PAYOUT_SCAN_STALL_MS,
-      notify: discordNotifier(alerting.discordWebhook),
+      notify: (message) => notifyDiscord(alerting.discordWebhook, message),
     });
   });
   for (const keeper of keepers) {

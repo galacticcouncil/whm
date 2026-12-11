@@ -40,6 +40,14 @@ export interface QueueDeps {
   account: Account;
   /** Alert sink for low/exhausted gas. Optional — omit to log only. */
   discordWebhook?: string;
+  /**
+   * Posts the balance alert in the app's own format instead of plain text to `discordWebhook`.
+   *
+   * @param summary The balance line.
+   * @param level `error` when the wallet cannot pay for another submission.
+   * @returns Whether the post went through.
+   */
+  post?: (summary: string, level: "warn" | "error") => Promise<boolean>;
   /** Warn when the balance drops below this multiple of one submission's cost. */
   warnMultiplier: bigint;
 }
@@ -69,8 +77,8 @@ export function createQueue(deps: QueueDeps) {
     return chainLabel;
   }
 
-  function notifyDiscord(message: string): Promise<boolean> {
-    return postDiscord(deps.discordWebhook, message);
+  function notifyDiscord(message: string, summary: string, level: "warn" | "error"): Promise<boolean> {
+    return deps.post ? deps.post(summary, level) : postDiscord(deps.discordWebhook, message);
   }
 
   /** Exit rather than submit into a wallet that cannot pay — a half-sent queue is worse. */
@@ -96,7 +104,7 @@ export function createQueue(deps: QueueDeps) {
     if (balance < minBalance) {
       const msg = `KILL out of gas | ${summary}`;
       logger.error(msg);
-      if (started) await notifyDiscord(msg);
+      if (started) await notifyDiscord(msg, summary, "error");
       process.exit(1);
     }
 
@@ -105,7 +113,7 @@ export function createQueue(deps: QueueDeps) {
         const msg = `WARN low gas | ${summary}`;
         logger.warn(msg);
         // Warned once Discord took it; a refused post is tried again at the next check.
-        lowBalanceWarned = await notifyDiscord(msg);
+        lowBalanceWarned = await notifyDiscord(msg, summary, "warn");
       }
     } else {
       lowBalanceWarned = false;

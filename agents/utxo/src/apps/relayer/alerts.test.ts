@@ -9,7 +9,7 @@ for (const k of ["RPC_HYDRATION_WSS", "NEAR_ACCOUNT_ID", "NEAR_PRIVKEY", "SCAN_A
 const A = "3f11c7ffa50bd4b7e5a0df078874ae4a9ed4e8f4369b5c914789fe62a219212f";
 const TO = "t1RPpso7PVchSGWpGXEmcUHRDuTEux1tkvE";
 
-test("every relayer alert is headed utxo relayer [action], with its level", async () => {
+test("every relayer alert is headed utxo-relayer [action], with its level", async () => {
   const { alerts } = await import("./alerts");
   const record: Withdrawal = {
     chain: "zcash",
@@ -26,9 +26,9 @@ test("every relayer alert is headed utxo relayer [action], with its level", asyn
     (a) => [a.component, a.action, a.level],
   );
   assert.deepEqual(heads, [
-    ["utxo relayer", "no pass completing", "error"],
-    ["utxo relayer", "balance low", "warn"],
-    ["utxo relayer", "withdrawal stuck", "warn"],
+    ["utxo-relayer", "no pass completing", "error"],
+    ["utxo-relayer", "balance low", "warn"],
+    ["utxo-relayer", "withdrawal stuck", "warn"],
   ]);
   assert.equal(alerts.stuck(record, 1253 * 60_000).details, "Waiting for the settlement");
   assert.deepEqual(alerts.stuck(record, 1253 * 60_000).fields, [

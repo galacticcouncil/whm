@@ -1,5 +1,7 @@
+import { parseVaaWithBytes } from "@wormhole-foundation/relayer-engine";
+
 import logger from "../logger";
-import type { ChainId, RelayerCtx } from "../types";
+import type { ChainId, ParsedVaa, RelayerCtx } from "../types";
 
 const WORMHOLESCAN = "https://api.wormholescan.io/api/v1";
 
@@ -62,6 +64,17 @@ export async function fetchVaa(
     const { bytes } = await loadVaa(chain, emitter, sequence);
     return bytes;
   }
+}
+
+/**
+ * Parse a signed VAA the way the engine parses the ones it hands handlers.
+ *
+ * @param bytes Signed VAA bytes.
+ * @returns The VAA, as `ctx.vaa` holds it.
+ */
+export function parseVaa(bytes: Buffer): ParsedVaa {
+  const vaa = parseVaaWithBytes(bytes);
+  return { ...vaa, bytes, payload: Buffer.from(vaa.payload) };
 }
 
 /**

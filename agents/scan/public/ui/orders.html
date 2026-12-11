@@ -67,6 +67,8 @@
         json,
         live,
         pager,
+        rememberList,
+        rowLink,
         topbar,
       } from "/shared/app.js";
 
@@ -102,6 +104,7 @@
         if (state.state.size) p.set("state", [...state.state].join(","));
         if (page > 1) p.set("page", page);
         history.replaceState(null, "", p.size ? `?${p}` : location.pathname);
+        rememberList();
         el("reset").hidden = !q && state.state.size === 0;
         toggle.count(state.state.size ? 1 : 0);
         return { q, states: [...state.state] };
@@ -152,7 +155,7 @@
             const href = `/order/${encodeURIComponent(r.transfer_sequence)}`;
             const isNew = fresh && !shown.has(r.transfer_sequence);
             return `<tr class="clickable${isNew ? " row-new" : ""}" data-href="${href}">
-              <td data-label="Time">${when(r.placed?.blockTimestamp)}</td>
+              <td data-label="Time">${rowLink(href, "Order details")}${when(r.placed?.blockTimestamp)}</td>
               <td data-label="From">${end("hydration", r.caller)}</td>
               <td data-label="To">${end(destChain(r), r.dest_address)}</td>
               <td data-label="Assets">${assets(r)}</td>

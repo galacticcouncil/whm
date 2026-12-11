@@ -2,7 +2,7 @@ import type { Address } from "viem";
 
 import { optional, optionalNumber, required } from "../../env";
 
-export const APP_NAME = "relayer";
+export const APP_NAME = "utxo-relayer";
 
 export interface Route {
   /** A key of `CHAINS`. */

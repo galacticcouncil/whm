@@ -31,6 +31,40 @@ export interface WithdrawRequested {
   block: bigint;
 }
 
+/**
+ * Fetch blocks `from..to`, `concurrency` at once, and consume them strictly in order. Each fetch's
+ * rejection is handled from the moment it starts, so one that fails while an earlier block is still
+ * pending cannot go unhandled and end the process; it surfaces when its turn comes.
+ *
+ * @param from The first block.
+ * @param to The last block.
+ * @param concurrency Fetches in flight.
+ * @param fetch Reads one block.
+ * @param consume Takes each block's result, in order.
+ * @throws The first failure in block order, fetch or consume.
+ */
+export async function readInOrder<T>(
+  from: bigint,
+  to: bigint,
+  concurrency: number,
+  fetch: (n: bigint) => Promise<T>,
+  consume: (n: bigint, value: T) => Promise<void>,
+): Promise<void> {
+  const start = (n: bigint): Promise<T> => {
+    const p = fetch(n);
+    p.catch(() => {});
+    return p;
+  };
+  const inflight: Promise<T>[] = [];
+  let next = from;
+  while (inflight.length < concurrency && next <= to) inflight.push(start(next++));
+  for (let block = from; inflight.length > 0; block++) {
+    const value = await inflight.shift()!;
+    if (next <= to) inflight.push(start(next++));
+    await consume(block, value);
+  }
+}
+
 type RawRecord = { event: { type: string; value: { type: string; value: unknown } } };
 type EvmLog = { log: { address: string; topics: string[]; data: Uint8Array } };
 
@@ -117,23 +151,14 @@ export class HydrationWatcher {
     if (safe <= from) return;
     if (safe - from > this.cfg.checkpointEvery) log.info(`[hydration] reading ${from + 1n}..${safe}`);
 
-    const inflight: Promise<WithdrawRequested[]>[] = [];
-    let next = from + 1n;
     let checkpoint = from;
-    try {
-      while (inflight.length < this.cfg.concurrency && next <= safe) inflight.push(this.fetch(next++));
-      for (let block = from + 1n; inflight.length > 0; block++) {
-        for (const w of await inflight.shift()!) await this.onWithdrawal(w);
-        if (next <= safe) inflight.push(this.fetch(next++));
-        if (block - checkpoint >= this.cfg.checkpointEvery) {
-          await this.store.saveCursor(block);
-          checkpoint = block;
-        }
+    await readInOrder(from + 1n, safe, this.cfg.concurrency, (n) => this.fetch(n), async (block, found) => {
+      for (const w of found) await this.onWithdrawal(w);
+      if (block - checkpoint >= this.cfg.checkpointEvery) {
+        await this.store.saveCursor(block);
+        checkpoint = block;
       }
-    } finally {
-      // Abandoned on a failure — keep their later rejections from going unhandled.
-      for (const p of inflight) p.catch(() => {});
-    }
+    });
     await this.store.saveCursor(safe);
   }
 

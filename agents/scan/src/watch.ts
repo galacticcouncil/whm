@@ -6,12 +6,14 @@ import { CHAINS } from "./chains";
 import { PUBLISH } from "./chains/events";
 import {
   BASEJUMP,
+  DIA,
   INTENT,
   INTENT_V2,
   NTT,
   nttLegs,
   ORACLE,
   ORACLE_ROUTES,
+  POOL_GATES,
   UTXO,
   WORMHOLE_CORE,
   type EvmLeg,
@@ -71,6 +73,10 @@ const FROM = {
     utxoZec: 15_901_846n,
     /** IntentDispatcher's deploy. */
     intentsV2: 17_111_592n,
+    /** The first GatedOracle's deploy: each gate's seed is its first price. */
+    gates: 17_958_708n,
+    /** The gate keeper's first poke: a DIA round before it had nobody to copy it. */
+    dia: 17_959_325n,
   },
   ethereum: {
     ntt: FROM_CHAIN.ethereum,
@@ -319,6 +325,29 @@ const ORACLES: Watch[] = [
   })),
 ];
 
+/**
+ * The money market's gated oracles on Hydration: every DIA write to the contracts its adapters read
+ * — the flow keeps the keys it prices by — and every poke of a `GatedOracle`, a DIA key's or a HOLLAR
+ * pool share's, from its seed. DIA is read from the keeper's first poke, so a round is only ever
+ * judged against a gate somebody was keeping.
+ */
+function gatedOracles(): Watch[] {
+  return [
+    {
+      chain: "hydration",
+      role: "dia-oracle",
+      from: FROM.hydration.dia,
+      at: [...new Set(Object.values(DIA).map((d) => d.oracle))],
+    },
+    {
+      chain: "hydration",
+      role: "gated-oracle",
+      from: FROM.hydration.gates,
+      at: [...Object.values(DIA), ...Object.values(POOL_GATES)].map((d) => d.gate),
+    },
+  ];
+}
+
 export const WATCH: Watch[] = [
   ...WORMHOLE,
   ...NTT_LEGS,
@@ -327,6 +356,7 @@ export const WATCH: Watch[] = [
   ...BASEJUMPS,
   ...UTXO_ZEC,
   ...ORACLES,
+  ...gatedOracles(),
 ].filter((w) => w.at.length > 0);
 
 /** The watch entries on chains this process has an endpoint for. */

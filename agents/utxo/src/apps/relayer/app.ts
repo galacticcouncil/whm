@@ -126,14 +126,14 @@ async function start(): Promise<void> {
   );
   const payouts = new ScanWatcher(scan, store, onPayout);
   const alerter = createAlerter({ webhook: discordWebhook, repeatMs: 6 * 3_600_000, log });
-  const incidents = new Incidents({ redis, prefix: redisCfg.prefix, app: `utxo ${APP_NAME}`, alerter, publicUrl, log });
+  const incidents = new Incidents({ redis, prefix: redisCfg.prefix, app: APP_NAME, alerter, publicUrl, log });
   const worker = new WithdrawWorker({ intervalMs: workIntervalMs, stuckMs }, provider, account, derivers, store, incidents, alerter);
 
   await serve({
     name: APP_NAME,
     routes: (app) => {
-      app.get<{ Params: { id: string }; Querystring: { token?: string } }>("/reprocess/:id", async (req, reply) =>
-        reply.type("text/html").send(reprocessPage(`utxo ${APP_NAME}`, req.params.id, req.query.token ?? "")),
+      app.get<{ Params: { id: string } }>("/reprocess/:id", async (req, reply) =>
+        reply.type("text/html").send(reprocessPage(APP_NAME, req.params.id)),
       );
       app.post<{ Params: { id: string }; Body: { token?: string } }>("/reprocess/:id", async (req, reply) => {
         const result = await incidents.redeem(req.params.id, String(req.body?.token ?? ""));

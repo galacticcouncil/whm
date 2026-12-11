@@ -44,6 +44,23 @@ const INSTRUCTION_PAYLOAD_BYTES = 96;
 /** `processOrder(bytes nttVaa, bytes instructionVaa, uint256 feeRequested)`. */
 const STATIC_ARGS = 1;
 
+/**
+ * Intents v2's `IntentForwarder.processOrder(bytes nttVaa, uint256 feeRequested)` once the calldata
+ * is paid for: one VAA's signatures, NTT delivery, the WETH unwrap, the fee and the forward.
+ *
+ * Measured on mainnet over 48 relays at 13 signatures: 446,377 or 471,377 exactly — the higher one
+ * when the call touches a cold account. Pinned at the higher, so the model (~510k in all) covers
+ * every relay seen. Re-pin after a forwarder or NTT upgrade.
+ */
+const EXECUTION_GAS_V2 = 472_000n;
+
+/**
+ * The transceiver message v2 settles with: the NTT transfer (217 bytes) carrying the 37-byte
+ * forward (version, deposit address, max relay fee) and its length prefixes. Measured as 1,284 bytes
+ * of calldata per relay.
+ */
+const NTT_PAYLOAD_BYTES_V2 = 256;
+
 export class EthereumQuoter implements ChainQuoter {
   readonly name = "ethereum";
 
@@ -84,6 +101,41 @@ export class EthereumQuoter implements ChainQuoter {
       signatures,
       calldataBytes: bytes,
     };
+  }
+
+  /**
+   * Gas for intents v2's `processOrder(nttVaa, feeRequested)`: one VAA, measured execution.
+   *
+   * @returns The estimate.
+   */
+  async estimateGasV2(): Promise<GasEstimate> {
+    const signatures = await this.quorum.get();
+    const bytes = calldataBytes(1, [vaaBytes(signatures, NTT_PAYLOAD_BYTES_V2)]);
+    const calldata = calldataGas(bytes);
+    return {
+      total: INTRINSIC_GAS + calldata + EXECUTION_GAS_V2,
+      intrinsic: INTRINSIC_GAS,
+      calldata,
+      execution: EXECUTION_GAS_V2,
+      signatures,
+      calldataBytes: bytes,
+    };
+  }
+
+  /** @returns The latest block's base fee, wei. */
+  async baseFee(): Promise<bigint> {
+    const block = await this.client.getBlock();
+    return block.baseFeePerGas ?? 0n;
+  }
+
+  /** @returns The priority fee a transaction adds now, wei. */
+  tip(): Promise<bigint> {
+    return this.client.estimateMaxPriorityFeePerGas();
+  }
+
+  /** @returns The client, for the gas history. */
+  get publicClient(): PublicClient {
+    return this.client;
   }
 
   /**

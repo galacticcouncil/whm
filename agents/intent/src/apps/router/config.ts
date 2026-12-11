@@ -1,6 +1,6 @@
 import { required } from "../../env";
 
-export const APP_NAME = "router";
+export const APP_NAME = "intent-router";
 
 export const config = {
   /** The scan `intents-v2` app — where the terms and their orders come from. */

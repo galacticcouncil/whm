@@ -37,10 +37,12 @@
         kv,
         live,
         nearIntentsUrl,
+        orderState,
         pill,
         short,
         statusBadge,
         topbar,
+        tradeBadge,
       } from "/shared/app.js";
 
       topbar("scan", NAV);
@@ -76,13 +78,66 @@
       const sum = (xs) => xs.reduce((a, x) => a + BigInt(x ?? 0), 0n);
 
       /**
-       * How many of the trade's orders are swapped — out of those its ICE intent was given, when it
-       * came through ICE — and how many are still on their way.
+       * The trade's orders counted by how they stand: swapped — in their own swap or another's —
+       * refunded, in flight (placed, neither yet), and the planned orders ICE has not placed —
+       * scheduled while the trade runs, skipped once its deadline or a close has passed.
        */
-      function execution(trade) {
-        const flight = trade.order_count - trade.swapped;
-        const done = trade.planned ? `${trade.swapped} / ${trade.planned} swapped` : `${trade.swapped} swapped`;
-        return `${done}${flight > 0 ? ` <span class="dim">· ${flight} in flight</span>` : ""}`;
+      function tally(trade, orders) {
+        const swapped = orders.filter((o) => orderState(o) === "swapped").length;
+        const refunded = orders.filter((o) => orderState(o) === "refunded").length;
+        const unplaced = Math.max((trade.planned ?? 0) - orders.length, 0);
+        const over = Number(trade.deadline) * 1000 <= Date.now() || trade.settle_at != null;
+        return {
+          total: Math.max(trade.planned ?? 0, orders.length),
+          swapped,
+          refunded,
+          flight: orders.length - swapped - refunded,
+          scheduled: over ? 0 : unplaced,
+          skipped: over ? unplaced : 0,
+        };
+      }
+
+      /** Non-zero counts as `n label` parts. */
+      const counts = (pairs) => pairs.filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
+
+      /** A trade of one order — a swap — as that order's state in a word: `Swapped`. */
+      function single(t) {
+        const states = [
+          [t.swapped, "Swapped"],
+          [t.refunded, "Refunded"],
+          [t.flight, "In flight"],
+          [t.scheduled, "Scheduled"],
+          [t.skipped, "Skipped"],
+        ];
+        return states.find(([n]) => n > 0)?.[1] ?? "";
+      }
+
+      /** The orders grid's count: only the orders listed — `2 swapped · 3 refunded`; a swap's state. */
+      function placed(trade, orders) {
+        const t = tally(trade, orders);
+        if (t.total === 1) return esc(single(t));
+        const parts = counts([[t.swapped, "swapped"], [t.refunded, "refunded"], [t.flight, "in flight"]]);
+        return esc(parts.join(" · ") || "none yet");
+      }
+
+      /** The Execution label, with a TWAP's order count: `Execution · 6 orders`. */
+      function executionLabel(trade, orders) {
+        const t = tally(trade, orders);
+        return t.total > 1 ? `Execution · ${t.total} orders` : "Execution";
+      }
+
+      /** How the trade's orders stand, one line per non-zero count; a swap's state in a word. */
+      function execution(trade, orders) {
+        const t = tally(trade, orders);
+        if (t.total === 1) return esc(single(t));
+        const lines = counts([
+          [t.swapped, "swapped"],
+          [t.refunded, "refunded"],
+          [t.flight, "in flight"],
+          [t.scheduled, "scheduled"],
+          [t.skipped, "skipped"],
+        ]);
+        return lines.map((l) => `<div>${esc(l)}</div>`).join("");
       }
 
       /**
@@ -100,8 +155,7 @@
         const landed = onNear || delivered.every((p) => p.dest_at);
         const held = BigInt(trade.held ?? 0);
         let text;
-        if (refunded) text = "Refunded to Ethereum";
-        else if (!delivered.length) text = "Awaiting payout";
+        if (!delivered.length) text = refunded ? "Refunded to Ethereum" : "Awaiting payout";
         else if (trade.recipient_kind === 1) text = "Transferred on NEAR";
         else text = `${landed ? "Withdrawn" : "Withdrawing"} to ${d?.name ?? "its chain"}`;
         return { onNear, delivered, landed, held, text };
@@ -111,7 +165,7 @@
        * The trade at a glance: what was sold, what arrived — or, until a payout, what `A` holds — what
        * the ETH came to, how far the swaps are, and where delivery stands.
        */
-      function status(trade, payouts) {
+      function status(trade, orders, payouts) {
         const d = DEST[trade.destination_asset];
         const chain = trade.recipient_kind === 1 ? "near" : (d?.chain ?? null);
         const out = (raw) => asset(String(raw), d, trade.destination_asset ?? "", chainIcon(chain));
@@ -137,8 +191,10 @@
               <div>${right}</div>
             </div>
             <div class="ts-foot">
-              <div><div class="ts-k">Total spent</div><div>${asset(trade.sold, ETH, "", chainIcon("ethereum"))}</div></div>
-              <div><div class="ts-k">Execution</div><div>${execution(trade)}</div></div>
+              <div><div class="ts-k">Total spent</div><div>${asset(trade.sold, ETH, "", chainIcon("ethereum"))}</div>${
+                trade.refunded ? `<div class="ts-note">+ ${asset(trade.refunded_amount, ETH)} refunded</div>` : ""
+              }</div>
+              <div><div class="ts-k">${esc(executionLabel(trade, orders))}</div><div>${execution(trade, orders)}</div></div>
               <div><div class="ts-k">Delivery</div><div>${esc(s.text)}</div></div>
             </div>
           </div>`;
@@ -146,7 +202,7 @@
 
       /**
        * Every order of the trade, oldest first: its own route on its own page, and its swap's 1Click
-       * execution once the router has signed it.
+       * execution once the router has signed it — or the later order whose swap sold its ETH.
        */
       function ordersPanel(trade, orders) {
         const rows = orders
@@ -158,16 +214,19 @@
               <td>${
                 o.swap_deposit
                   ? `<a class="link" href="${nearIntentsUrl(o.swap_deposit)}" target="_blank" rel="noreferrer">1Click execution ↗</a>`
-                  : dim("—")
+                  : o.outcome?.kind === "swept"
+                    ? `<a class="link" href="/v2/order/${encodeURIComponent(o.outcome.seq)}">in #${esc(o.outcome.seq)}'s swap</a>`
+                    : dim("—")
               }</td>
-              <td class="r">${badge(o.state)}</td>
+              <td class="r">${badge(orderState(o))}</td>
             </tr>`,
           )
           .join("");
-        const all = trade.order_count > 0 && trade.swapped === (trade.planned ?? trade.order_count);
+        const t = tally(trade, orders);
+        const all = t.total > 0 && t.swapped === t.total;
         return `
           <div class="panel">
-            <div class="panel-head"><span class="t">Orders</span><span class="note ts-count">${execution(trade)}${
+            <div class="panel-head"><span class="t">Orders</span><span class="note ts-count">${placed(trade, orders)}${
               all ? statusBadge("completed", { compact: true }) : ""
             }</span></div>
             <table class="tbl">
@@ -178,21 +237,21 @@
       }
 
       /**
-       * Every payout, oldest first: what left `A`, and — for a withdrawal — what it pays on the
+       * Every delivery, oldest first: what left `A`, and — for a withdrawal — what it pays on the
        * destination chain, the difference being the bridge's and miner's fees, with a link to its
        * transaction there: named on NEAR as the withdrawal is submitted, confirming until the
-       * connector verifies it landed. A refund goes back to Ethereum.
+       * connector verifies it landed.
        */
       function payouts(trade, list) {
         const d = DEST[trade.destination_asset];
         const chain = trade.recipient_kind === 1 ? "near" : (d?.chain ?? null);
         const offNear = chain && chain !== "near";
         const rows = list
+          .filter((p) => p.state === "delivered")
           .map((p) => {
-            const refund = p.state === "refunded";
-            const amount = refund ? asset(p.amount, ETH) : asset(p.amount, d, trade.destination_asset ?? "", chainIcon(chain));
+            const amount = asset(p.amount, d, trade.destination_asset ?? "", chainIcon(chain));
             const landed =
-              !refund && offNear
+              offNear
                 ? p.dest_tx
                   ? `${asset(p.dest_amount, d, trade.destination_asset ?? "", chainIcon(chain))} ${destTxLink(p.dest_tx, null, DEST_TX[chain] ?? chain, "↗")}${p.dest_at ? "" : ` ${dim("· confirming")}`}`
                   : dim("sending")
@@ -212,6 +271,33 @@
             <table class="tbl">
               <thead><tr><th>Time</th><th>Kind</th><th>Amount</th><th>Received</th><th class="r">NEAR tx</th></tr></thead>
               <tbody>${rows || `<tr><td class="table-error" colspan="5">none yet</td></tr>`}</tbody>
+            </table>
+          </div>`;
+      }
+
+      /**
+       * Every refund, oldest first: `A`'s ETH back to the terms' refund address on Ethereum, through
+       * POA — after the deadline, or a close's countdown. Absent when nothing was refunded.
+       */
+      function refunds(trade, list) {
+        const rows = list
+          .filter((p) => p.state === "refunded")
+          .map(
+            (p) => `<tr>
+              <td>${when(p.signed?.blockTimestamp)}</td>
+              <td>${asset(p.amount, ETH, "", chainIcon("ethereum"))}</td>
+              <td>${addrLink(trade.refund_to, "ethereum")}</td>
+              <td class="r">${eventLink(p.signed)}</td>
+            </tr>`,
+          )
+          .join("");
+        if (!rows) return "";
+        return `
+          <div class="panel">
+            <div class="panel-head"><span class="t">Refunds</span><span class="note">ETH back to the refund address.</span></div>
+            <table class="tbl">
+              <thead><tr><th>Time</th><th>Amount</th><th>To</th><th class="r">NEAR tx</th></tr></thead>
+              <tbody>${rows}</tbody>
             </table>
           </div>`;
       }
@@ -249,14 +335,15 @@
         ].join("");
 
         main.innerHTML = `
-          <h1 class="page-title">Trade ${esc(tradeId(trade.auth_path))} <span class="sub">${statusBadge(trade.status)}</span></h1>
-          ${status(trade, list)}
+          <h1 class="page-title">Trade ${esc(tradeId(trade.auth_path))} <span class="sub">${tradeBadge(trade)}</span></h1>
+          ${status(trade, orders, list)}
           <div class="panel">
             <div class="panel-head"><span class="t">Terms</span></div>
             ${terms}
           </div>
           ${ordersPanel(trade, orders)}
-          ${payouts(trade, list)}`;
+          ${payouts(trade, list)}
+          ${refunds(trade, list)}`;
       }
 
       async function load() {

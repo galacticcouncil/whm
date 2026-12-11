@@ -307,7 +307,7 @@ caps are constants in each app's `config.ts` and `routes.ts`.
 | `REDIS_HOST`          | Redis host                                        | `localhost`                           |
 | `REDIS_PORT`          | Redis port                                        | `6379`                                |
 | `WORMHOLE_API_KEY`    | Wormholescan API key (raises rate limit)          | optional                              |
-| `DISCORD_WEBHOOK_URL` | Gas alerts; for psm also keeper, watcher and parked-delivery alerts; for `basejump` also queued-payout alerts | Required (https) for psm, optional elsewhere |
+| `DISCORD_WEBHOOK_URL` | Gas alerts, Basejump queued-payout alerts, and PSM keeper, watcher and parked-delivery alerts | Required (https) for psm, optional elsewhere |
 | `QUEUED_PAYOUT_POLL_SECONDS` | How often `basejump` checks the landing's queue | `60`                           |
 | `QUEUED_PAYOUT_ALERT_MINUTES` | Alert once when a queued payout waits longer, at the head or in the backlog (`basejump`) | `30` |
 | `QUEUED_PAYOUT_MAX_PER_RUN` | Most payouts one keeper run sends before the next poll (`basejump`) | `10`                    |
