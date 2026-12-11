@@ -29,6 +29,7 @@
         agoLong,
         at,
         chainBadge,
+        checkOf,
         coefficientOf,
         discounted,
         dl,
@@ -75,10 +76,25 @@
           ? `<a class="hash" href="https://wormholescan.io/#/tx/${esc(u.vaa_id)}" target="_blank" rel="noreferrer" title="${esc(u.vaa_id)}">#${esc(u.sequence)}</a>`
           : dim;
 
+      /**
+       * The gate's card: the band, what the check feed answers now, and how far the oracle's value
+       * sits from it — so a push about to be refused shows before it is.
+       */
+      function checkCard(f, latest) {
+        const c = f.check;
+        if (!c) return "";
+        const held = latest && f.coefficient ? discounted(latest.value, f.coefficient) : latest?.value;
+        const bps = held && c.price ? Number(((BigInt(held) - BigInt(c.price)) * 10000n) / BigInt(c.price)) : null;
+        const off = bps === null ? "" : ` · value ${bps >= 0 ? "+" : ""}${bps} bps`;
+        return `<div class="stat-card"><span class="k">Check</span><span class="v">±${(c.bps / 100).toLocaleString("en-US")}%</span>
+          <span class="s">${c.price ? `check ${esc(fmt(c.price, f))}` : "check feed not answering"}${off}</span></div>`;
+      }
+
       /** The page's frame: who the feed is, what it says now, and where it comes from and goes. */
       function frame(f) {
         // What the oracle holds: the last value its receiver wrote, and when.
         const latest = f.delivered;
+        const gated = f.source === "dia" || f.source === "ema";
         const unit = f.kind === "rate" ? ` <span class="dim">${esc(f.unit)}</span>` : "";
         document.title = `${f.symbol} · Hydration scan`;
         main.innerHTML = `
@@ -98,16 +114,31 @@
             <div class="stat-card"><span class="k">Updated</span><span class="v">${latest ? esc(agoLong(latest.deliveredAt)) : "never"}</span>
               <span class="s">${latest ? esc(at(latest.deliveredAt)) : "nothing written to the oracle yet"}</span></div>
             <div class="stat-card"><span class="k">Updates</span><span class="v">${f.updates24h} · 24H</span>
-              <span class="s">written to the oracle · ${f.published24h} published</span></div>
+              <span class="s">written to the oracle${f.source === "ema" ? "" : ` · ${f.published24h} published`}</span></div>
+            ${checkCard(f, latest)}
           </div>
           <div class="detail-card">
-            <div class="panel-head"><span class="t">Relay</span></div>
+            <div class="panel-head"><span class="t">${gated ? "Gate" : "Relay"}</span></div>
             ${dl([
               ["Reads", esc(f.reads)],
-              ["Emitter", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
-              ["Receiver", `${chainBadge(f.receiver.chain)}${addrLink(f.receiver.address, f.receiver.chain)}`],
-              ["Oracle", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
-              ["Asset id", `<span class="mono">${esc(f.assetId)}</span>`],
+              ...(f.source === "dia"
+                ? [
+                    ["DIA oracle", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
+                    ["Key", `<span class="mono">${esc(f.dia)}</span>`],
+                  ]
+                : []),
+              ...(gated
+                ? [
+                    ...(f.check?.source ? [["Source", `${chainBadge("hydration")}${addrLink(f.check.source, "hydration")}`]] : []),
+                    ["Gate", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
+                  ]
+                : [
+                    ["Emitter", `${chainBadge(f.source)}${addrLink(f.emitter, f.source)}`],
+                    ["Receiver", `${chainBadge(f.receiver.chain)}${addrLink(f.receiver.address, f.receiver.chain)}`],
+                    ["Oracle", `${chainBadge(f.receiver.chain)}${addrLink(f.oracle, f.receiver.chain)}`],
+                    ["Asset id", `<span class="mono">${esc(f.assetId)}</span>`],
+                  ]),
+              ...(f.check ? [["Check feed", `${chainBadge("hydration")}${addrLink(f.check.feed, "hydration")}`]] : []),
             ])}
           </div>
           <div class="pf-card">
@@ -120,7 +151,7 @@
           <div class="sec-title">Updates</div>
           <div class="panel">
             <table class="tbl">
-              <thead><tr><th>Time</th><th>Value</th><th>VAA</th><th>Published</th><th>Delivered</th><th class="r">Status</th></tr></thead>
+              <thead><tr><th>Time</th><th>Value</th>${COLUMNS[cols(f)].map(([h]) => `<th>${h}</th>`).join("")}<th class="r">Status</th></tr></thead>
               <tbody id="rows"></tbody>
             </table>
             <div class="pager" id="pager"></div>
@@ -148,11 +179,29 @@
         chart(main.querySelector("#chart"), s?.points ?? [], feed);
       }
 
+      /**
+       * The columns between an update's value and its status: a relayed update's VAA, publish and
+       * delivery; a DIA round's write and the gate's poke; an EMA share's poke alone.
+       */
+      const COLUMNS = {
+        relayed: [
+          ["VAA", (u) => vaa(u)],
+          ["Published", (u) => (u.published ? eventLink(u.published) : dim)],
+          ["Delivered", (u) => (u.delivered ? eventLink(u.delivered) : dim)],
+        ],
+        dia: [
+          ["DIA write", (u) => (u.published ? eventLink(u.published) : dim)],
+          ["Poked", (u) => (u.delivered ? eventLink(u.delivered) : dim)],
+        ],
+        ema: [["Poked", (u) => (u.delivered ? eventLink(u.delivered) : dim)]],
+      };
+      const cols = (f) => (f.source === "dia" || f.source === "ema" ? f.source : "relayed");
+
       async function drawUpdates() {
         const data = await json(`${API}/feeds/${encodeURIComponent(id)}/updates?limit=${LIMIT}&offset=${(page - 1) * LIMIT}`);
         const rows = main.querySelector("#rows");
         if (!data) {
-          rows.innerHTML = '<tr><td class="table-error" colspan="6"><strong>Could not load updates.</strong></td></tr>';
+          rows.innerHTML = `<tr><td class="table-error" colspan="${COLUMNS[cols(feed)].length + 3}"><strong>Could not load updates.</strong></td></tr>`;
           return;
         }
         rows.innerHTML = data.items.length
@@ -161,14 +210,12 @@
                 (u) => `<tr>
                   <td data-label="Time"><span class="mono muted" title="${esc(at(u.time))}">${esc(agoLong(u.time))}</span></td>
                   <td data-label="Value" class="mono">${esc(fmt(u.value, feed))}</td>
-                  <td data-label="VAA" class="mono">${vaa(u)}</td>
-                  <td data-label="Published">${u.published ? eventLink(u.published) : dim}</td>
-                  <td data-label="Delivered">${u.delivered ? eventLink(u.delivered) : dim}</td>
+                  ${COLUMNS[cols(feed)].map(([h, cell]) => `<td data-label="${h}">${cell(u)}</td>`).join("")}
                   <td class="r" data-label="Status">${statusBadge(u.status, { compact: true })}</td>
                 </tr>`,
               )
               .join("")
-          : '<tr><td class="table-error" colspan="6">No updates yet.</td></tr>';
+          : `<tr><td class="table-error" colspan="${COLUMNS[cols(feed)].length + 3}">No updates yet.</td></tr>`;
         main.querySelector("#pager").innerHTML = pager(page, Math.max(1, Math.ceil(data.total / LIMIT)));
       }
 
@@ -179,6 +226,7 @@
           return;
         }
         if (f.discounted) f.coefficient = await coefficientOf(f.oracle);
+        if (f.receiver.chain === "hydration") f.check = await checkOf(f.oracle);
         feed = f;
         frame(f);
         await Promise.all([drawChart(), drawUpdates()]);

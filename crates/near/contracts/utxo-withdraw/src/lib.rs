@@ -35,9 +35,9 @@
 //! one. No admin sign, no generic `sign(payload)`, no public callback.
 
 pub mod chain;
-/// Per-chain logic, one module each; `chain::Chain` dispatches to them.
+/// Per-chain logic, one module each; `chain::Chain` dispatches to them. Addresses are decoded in
+/// `near_common::address`, shared with the router.
 pub mod chains {
-    pub mod base58check;
     pub mod bitcoin;
     pub mod zcash;
 }

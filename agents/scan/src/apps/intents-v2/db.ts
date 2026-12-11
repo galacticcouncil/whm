@@ -22,9 +22,33 @@ const RAIL = `
 `;
 
 /**
- * Every column, the rail's, and where the order sits among its trade's orders: `order_count` counts
+ * What took a forwarded order's ETH when the order was not swapped itself: the first event of its
+ * trade after it was forwarded that empties `A` of ETH — another order's swap, which sells `A`'s
+ * whole ETH, or a refund. `{ kind: "swept", seq, at }` or `{ kind: "refunded", payout, at }`, `at`
+ * the swap's or the refund's unix ms; null for an order swapped itself, not forwarded yet, or still
+ * waiting in `A`.
+ */
+const OUTCOME = `
+  (SELECT jsonb_build_object('at', e.t) || e.v FROM (
+      SELECT jsonb_build_object('kind', 'swept', 'seq', x.seq) AS v,
+             (x.swapped->>'blockTimestamp')::numeric AS t
+        FROM intent_v2_orders x
+       WHERE x.auth_path = o.auth_path AND x.swapped IS NOT NULL
+      UNION ALL
+      SELECT jsonb_build_object('kind', 'refunded', 'payout', p.id),
+             (p.signed->>'blockTimestamp')::numeric
+        FROM intent_v2_payouts p
+       WHERE p.auth_path = o.auth_path AND p.state = 'refunded'
+    ) e
+    WHERE o.swapped IS NULL AND o.forwarded IS NOT NULL
+      AND e.t > (o.forwarded->>'blockTimestamp')::numeric
+    ORDER BY e.t LIMIT 1)
+`;
+
+/**
+ * Every column, the rail's, where the order sits among its trade's orders — `order_count` counts
  * them, `order_index` is this one's place, from 1, and `trade_planned` is how many its ICE intent was
- * submitted for.
+ * submitted for — and its `outcome` ({@link OUTCOME}).
  */
 const COLUMNS = `
   o.*,
@@ -32,7 +56,8 @@ const COLUMNS = `
   n.settled AS rail_settled,
   (SELECT COUNT(*)::int FROM intent_v2_orders x WHERE x.auth_path = o.auth_path) AS order_count,
   (SELECT COUNT(*)::int FROM intent_v2_orders x WHERE x.auth_path = o.auth_path AND x.seq <= o.seq) AS order_index,
-  (SELECT MAX(i.planned) FROM intent_v2_ice i WHERE i.auth_path = o.auth_path) AS trade_planned
+  (SELECT MAX(i.planned) FROM intent_v2_ice i WHERE i.auth_path = o.auth_path) AS trade_planned,
+  ${OUTCOME} AS outcome
 `;
 
 /**
@@ -235,21 +260,29 @@ export async function listUtxoPayouts(afterMs: number, limit: number): Promise<U
  * - `planned`: how many orders its ICE intent was submitted for (`intent_v2_ice`); null for a
  *   direct `dispatch`, or a DCA without a budget.
  * - `settle_at`, `close_vaa`: from the owner's closes (`intent_v2_closes`), as for `/api/terms`.
- * - `status`: `refunded` once a refund was signed; `completed` once every planned order is swapped —
- *   or, with no planned count to go by, the deadline or a close's countdown has passed — and a
- *   delivery was signed after the last swap, which emptied `A`; `closing` once closed, until then;
- *   `expired` past the deadline with nothing paid out; else `pending`.
+ * - `refunded`, `refunded_amount`: whether ETH went back to `refundTo`, and how much — a detail of
+ *   the trade, never its status: a TWAP can deliver nine orders and refund the tenth.
+ * - `status`: how the trade ended. `closed` once a trade its owner closed short of its planned
+ *   orders is paid out — a refund signed, or `A` emptied by a delivery after the last swap with the
+ *   countdown passed; `completed` once every planned order is swapped — or, with no planned count to
+ *   go by, the deadline or a close's countdown has passed — and a delivery was signed after the last
+ *   swap, which emptied `A`; `closing` once closed, until then; `expired` past the deadline with
+ *   nothing swapped, its ETH refunded or still to be; else `pending`.
  */
 const TRADES = `
-  SELECT t.*, p.delivered, p.received, p.refunded, p.payouts, c.settle_at, c.close_vaa,
+  SELECT t.*, p.delivered, p.received, p.refunded, p.refunded_amount, p.payouts, c.settle_at, c.close_vaa,
          t.eth_in - p.refunded_amount AS sold,
-         CASE WHEN p.refunded THEN 'refunded'
+         CASE WHEN c.settle_at IS NOT NULL AND (t.planned IS NULL OR t.swapped < t.planned)
+                   AND (p.refunded
+                        OR (t.swapped > 0 AND p.last_delivered_at >= t.last_swapped_at
+                            AND c.settle_at * 1000 <= EXTRACT(EPOCH FROM now()) * 1000))
+                THEN 'closed'
               WHEN t.swapped > 0 AND p.last_delivered_at >= t.last_swapped_at
                    AND (t.swapped >= t.planned
                         OR LEAST(t.deadline, c.settle_at) * 1000 <= EXTRACT(EPOCH FROM now()) * 1000)
                 THEN 'completed'
               WHEN c.settle_at IS NOT NULL THEN 'closing'
-              WHEN t.deadline * 1000 <= EXTRACT(EPOCH FROM now()) * 1000 AND p.payouts = 0 THEN 'expired'
+              WHEN t.swapped = 0 AND t.deadline * 1000 <= EXTRACT(EPOCH FROM now()) * 1000 THEN 'expired'
               ELSE 'pending' END AS status
     FROM (
       SELECT DISTINCT ON (o.auth_path)

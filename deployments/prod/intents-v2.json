@@ -2,7 +2,7 @@
   "migration": "intents-v2",
   "environment": "prod",
   "startedAt": "2026-11-17T10:58:35.086Z",
-  "completedAt": "2026-11-30T11:14:47.175Z",
+  "completedAt": "2026-12-07T13:58:58.053Z",
   "steps": [
     {
       "name": "001-deploy-dispatcher",
@@ -32,15 +32,15 @@
       "name": "003-deploy-router",
       "status": "completed",
       "output": {
-        "txHash": "HBABA6VyWS7pKX1GZTpDN11NAiYtnQpdAnpAtJQT3S7U",
+        "txHash": "FrBZz4FMHHJcZuc9hssDaEH4VJWSNSv2PbJZ3jNzDjj2",
         "routerAccount": "intents-router.hydration-whm.near",
         "owner": "hydration-whm.near",
-        "codeSha256": "fbb7a1ed995be448995100cdc60999c86e3c08b90b675563474fd96384f8f825",
+        "codeSha256": "432aea979242143b4bede4f3cb211b1c6d72049325dfce95c9eafa1a741b01f4",
         "emitter": "0x0000000000000000000000002c967d7e00a18c1c926fd77de733a27c3fdb3f2b"
       },
       "error": null,
-      "startedAt": "2026-11-30T11:14:29.813Z",
-      "completedAt": "2026-11-30T11:14:47.173Z"
+      "startedAt": "2026-12-07T13:58:40.589Z",
+      "completedAt": "2026-12-07T13:58:58.051Z"
     },
     {
       "name": "004-authorize-relayer-1@forwarder",

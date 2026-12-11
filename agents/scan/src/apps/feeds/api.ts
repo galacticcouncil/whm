@@ -1,9 +1,24 @@
 import type { FastifyInstance } from "fastify";
 
-import { ORACLE, ORACLE_ROUTES } from "../../deployments";
+import { DIA, ORACLE, ORACLE_ROUTES } from "../../deployments";
 
 import { deliveredUpTo, overview, RANGES, series, updatesOf } from "./db";
-import { feed, FEEDS } from "./feeds";
+import { type Feed, feed, FEEDS } from "./feeds";
+
+/** Where a feed's updates land: its receiver — for a gated feed, its gate on Hydration. */
+const receiverOf = (f: Feed) =>
+  f.source === "dia" || f.source === "ema"
+    ? { chain: "hydration", address: f.oracle }
+    : f.route
+      ? ORACLE_ROUTES[f.route].receiver
+      : ORACLE[f.source].receiver;
+
+/**
+ * Who publishes a feed's updates: its relay's emitter — for a DIA feed, DIA's oracle. An EMA has no
+ * publisher; its gate reads it.
+ */
+const emitterOf = (f: Feed) =>
+  f.source === "ema" ? null : f.source === "dia" ? DIA[f.dia!].oracle : ORACLE[f.source].emitter;
 
 /**
  * Register the feeds read API: every feed at a glance, one feed's chart, and its updates.
@@ -16,7 +31,7 @@ export function routes(app: FastifyInstance): void {
   const withRoute = async (feeds: typeof FEEDS) => {
     const [cards, upTo] = await Promise.all([overview(feeds), deliveredUpTo()]);
     return cards.map((c) => {
-      const receiver = c.route ? ORACLE_ROUTES[c.route].receiver : ORACLE[c.source].receiver;
+      const receiver = receiverOf(c);
       return { ...c, receiver: { ...receiver, indexedTo: upTo[receiver.chain] ?? null } };
     });
   };
@@ -27,7 +42,7 @@ export function routes(app: FastifyInstance): void {
     const f = feed(req.params.id);
     if (!f) return reply.code(404).send({ error: "not found" });
     const [card] = await withRoute([f]);
-    return { ...card, emitter: ORACLE[f.source].emitter };
+    return { ...card, emitter: emitterOf(f) };
   });
 
   app.get<{ Params: { id: string }; Querystring: { range?: string } }>(

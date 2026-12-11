@@ -61,6 +61,8 @@ use near_sdk::json_types::{Base64VecU8, U128};
 use near_sdk::serde_json::{json, Value};
 use near_sdk::{env, ext_contract, near, require, AccountId, Gas, NearToken, PanicOnDefault, Promise, PromiseError};
 
+use near_common::address;
+
 use intent::{eip55, entropy, ft_withdraw, multi_payload, native_withdraw, nep413_digest, transfer, versioned_nonce};
 use mpc::{ext_mpc, implicit_account, parse_ed25519, Payload, SignRequest, SignatureResponse, DOMAIN_ED25519};
 use order::{Close, Order};
@@ -602,7 +604,8 @@ impl IntentRouter {
         let mut routes = stored_utxo_routes();
         match &route {
             Some(r) => {
-                require!(!r.path_prefix.is_empty(), "InvalidPathPrefix");
+                // A prefix no decoder knows would route nothing: every address would fail it.
+                require!(address::is_known(&r.path_prefix), "InvalidPathPrefix");
                 require!(
                     !r.address_prefixes.is_empty() && r.address_prefixes.iter().all(|p| !p.is_empty()),
                     "InvalidAddressPrefixes"
@@ -714,14 +717,17 @@ impl IntentRouter {
     }
 
     /// The route a delivery of these terms takes, if any: a withdrawal of a routed token to an address
-    /// the route accepts. Its minimum is checked against the balance, later.
+    /// the route accepts — its prefix, then the whole address as the withdraw contract decodes it, so
+    /// nothing is paid to an `A_utxo` that could never withdraw. Its minimum is checked against the
+    /// balance, later.
     fn utxo_route(&self, t: &Terms) -> Option<UtxoRoute> {
         if t.recipient_kind != RecipientKind::Withdraw {
             return None;
         }
-        stored_utxo_routes()
-            .remove(&t.destination_asset)
-            .filter(|r| r.address_prefixes.iter().any(|p| t.recipient.starts_with(p.as_str())))
+        stored_utxo_routes().remove(&t.destination_asset).filter(|r| {
+            r.address_prefixes.iter().any(|p| t.recipient.starts_with(p.as_str()))
+                && address::is_valid(&r.path_prefix, &t.recipient)
+        })
     }
 
     /// Whether the terms' destination can be delivered at all: a withdrawal of wNEAR to a NEAR

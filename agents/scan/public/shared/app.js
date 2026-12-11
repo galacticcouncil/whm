@@ -209,6 +209,52 @@ export function coefficientOf(oracle) {
   return coefficients.get(oracle);
 }
 
+/** One `eth_call` on Hydration, its result hex — null when it reverts or the node fails. */
+const hydrationCall = (to, data) =>
+  fetch(HYDRATION_RPC, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }),
+  })
+    .then((r) => r.json())
+    .then((j) => (j.result && j.result !== "0x" ? j.result : null))
+    .catch(() => null);
+
+/** `checkOf` reads by oracle, one per page load. */
+const checks = new Map();
+
+/**
+ * A checked oracle's gate, read straight from Hydration: the feed it checks against, what that feed
+ * answers now (18 decimals, as a row's value), the band in bps, and a GatedOracle's source — null
+ * for an oracle a pusher writes. Null for an oracle with no check — or none set.
+ *
+ * @param {string} oracle The oracle's address.
+ * @returns {Promise<{feed: string, price: string|null, bps: number, source: string|null}|null>}
+ */
+export function checkOf(oracle) {
+  if (!checks.has(oracle)) {
+    checks.set(
+      oracle,
+      Promise.all([
+        hydrationCall(oracle, "0x261e5636"), // checkOracle()
+        hydrationCall(oracle, "0x8fc3047d"), // checkPrice()
+        hydrationCall(oracle, "0xf40a1cbf"), // maxDiffBps()
+        hydrationCall(oracle, "0x67e828bf"), // source()
+      ]).then(([feed, price, bps, source]) => {
+        if (!feed || !bps || BigInt(feed) === 0n) return null;
+        const ok = price && BigInt(price.slice(0, 66)) !== 0n;
+        return {
+          feed: `0x${feed.slice(-40)}`,
+          price: ok ? (BigInt.asIntN(256, BigInt(`0x${price.slice(66, 130)}`)) * 10n ** 10n).toString() : null,
+          bps: Number(BigInt(bps)),
+          source: source ? `0x${source.slice(-40)}` : null,
+        };
+      }),
+    );
+  }
+  return checks.get(oracle);
+}
+
 /**
  * A raw value as a discounted oracle holds it: × coefficient / 1e8.
  *
@@ -241,6 +287,20 @@ const CHAINS = {
           ? `${HYDRATION_EXPLORER}/extrinsic/${r.extrinsic}`
           : `${HYDRATION_EXPLORER}/event/${r.blockNumber}-${r.logIndex}`,
     addr: (a) => `${HYDRATION_EXPLORER}/account/${encodeURIComponent(a)}`,
+  },
+  // DIA's oracles live on Hydration, so its links are Hydration's.
+  dia: {
+    label: "DIA",
+    c: ["#6c3ff5", "#3d1fa3"],
+    tx: (r) => CHAINS.hydration.tx(r),
+    addr: (a) => CHAINS.hydration.addr(a),
+  },
+  // Hydration's EMA oracle, behind a pool share's gate: links are Hydration's too.
+  ema: {
+    label: "EMA",
+    c: ["#16a34a", "#0f5f2e"],
+    tx: (r) => CHAINS.hydration.tx(r),
+    addr: (a) => CHAINS.hydration.addr(a),
   },
   ethereum: {
     label: "Ethereum",
@@ -703,11 +763,23 @@ const STATUS = {
     label: "Closing",
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6"/></svg>',
   },
-  // An intents v2 trade whose ETH went back to its refund address.
-  refunded: {
+  // An intents v2 trade its owner closed short of its planned orders, paid out.
+  closed: {
     cls: "expired",
-    label: "Refunded",
-    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+    label: "Closed",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor"/></svg>',
+  },
+  // A DIA round its GatedOracle never wrote: out of its band, or found no keeper — or DIA wrote
+  // again first.
+  refused: {
+    cls: "fail",
+    label: "Refused",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>',
+  },
+  superseded: {
+    cls: "expired",
+    label: "Superseded",
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="13 17 18 12 13 7"/><polyline points="6 17 11 12 6 7"/></svg>',
   },
   expired: {
     cls: "expired",
@@ -720,12 +792,39 @@ const STATUS = {
 export const statusLabel = (s) => STATUS[s]?.label ?? s;
 
 /**
+ * An intents v2 trade's status badge, saying for a closed one how far it got.
+ *
+ * @param {{status: string, swapped: number, planned: number|null, order_count: number, refunded: boolean, refunded_amount: string}} trade
+ * @returns The badge's HTML.
+ */
+export function tradeBadge(trade) {
+  if (trade.status !== "closed") return statusBadge(trade.status);
+  const of = trade.planned ?? trade.order_count;
+  const rest = trade.refunded ? ` · ${amount(trade.refunded_amount, 18)} ETH refunded` : "";
+  return statusBadge("closed", { title: `Closed by its owner · ${trade.swapped} of ${of} orders swapped${rest}` });
+}
+
+/**
+ * An intents v2 order's state as people read it: its own stage, except a forwarded order never
+ * swapped itself, which shows what took its ETH — `swapped` when another order's swap sold it,
+ * `refunded` when a refund returned it.
+ *
+ * @param {{state: string, outcome?: {kind: "swept"|"refunded", seq?: string} | null}} order
+ * @returns The state.
+ */
+export function orderState(order) {
+  if (order.outcome?.kind === "refunded") return "refunded";
+  if (order.outcome?.kind === "swept") return "swapped";
+  return order.state;
+}
+
+/**
  * Where a transfer is, as the explorer's status badge: done green, in flight sky, held amber,
  * failed red. `compact` is the round icon-only form a list column uses.
  *
- * @param {string} status `completed`, `pending`, `held`, `failed` — an intents v2 trade's `closing`, `refunded` —
+ * @param {string} status `completed`, `pending`, `held`, `failed` — an intents v2 trade's `closing`, `closed` —
  *   or an oracle update's
- *   `delivered`, `expired`.
+ *   `delivered`, `expired` — or a DIA round's `refused`, `superseded`.
  * @param {{compact?: boolean, title?: string}} [opts]
  */
 export function statusBadge(status, opts = {}) {
@@ -907,6 +1006,43 @@ export function pager(page, pages) {
   }
   return `<span class="info">Page ${page} of ${pages}</span>
     <div class="btns">${btn(1, "«", "First")}${btn(page - 1, "‹", "Newer")}${nums.join("")}${btn(page + 1, "›", "Older")}${btn(pages, "»", "Last")}</div>`;
+}
+
+// ─── Lists ────────────────────────────────────────────────────
+
+/**
+ * A list row's link to its detail page: a real anchor stretched over the whole row, so the row opens
+ * like any link — in a new tab or window from the context menu, or with a middle or modified click.
+ * Links, buttons and hover titles inside the row sit above it.
+ *
+ * @param {string} href The detail page.
+ * @param {string} label Its accessible name, for the anchor has no text of its own.
+ * @returns {string} Goes inside the row's first cell.
+ */
+export const rowLink = (href, label) => `<a class="row-link" href="${esc(href)}" aria-label="${esc(label)}"></a>`;
+
+/**
+ * Keeps a list page's filters and page for this tab, so a detail page's breadcrumb leads back to
+ * the same view. Call after the list writes its state to the URL.
+ */
+export function rememberList() {
+  try {
+    sessionStorage.setItem(`list:${location.pathname}`, location.search);
+  } catch {}
+}
+
+/**
+ * A list page's address with the filters it last had in this tab.
+ *
+ * @param {string} path The list's path, e.g. `/transfers`.
+ * @returns {string}
+ */
+export function listHref(path) {
+  try {
+    return path + (sessionStorage.getItem(`list:${path}`) ?? "");
+  } catch {
+    return path;
+  }
 }
 
 // ─── Filters ──────────────────────────────────────────────────

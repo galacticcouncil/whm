@@ -67,6 +67,8 @@
         json,
         live,
         pager,
+        rememberList,
+        rowLink,
         pill,
         statusBadge,
         statusLabel,
@@ -111,6 +113,7 @@
         for (const k of KEYS) if (state[k].size) p.set(k, [...state[k]].join(","));
         if (page > 1) p.set("page", page);
         history.replaceState(null, "", p.size ? `?${p}` : location.pathname);
+        rememberList();
         el("reset").hidden = !q && KEYS.every((k) => state[k].size === 0);
         // Chains counts once, whichever side is set.
         const set = [state.from.size || state.to.size, state.asset.size, state.type.size, state.status.size];
@@ -148,7 +151,7 @@
             const href = `/transfer/${encodeURIComponent(r.id)}`;
             const isNew = fresh && !shown.has(r.id);
             return `<tr class="clickable${isNew ? " row-new" : ""}" data-href="${href}">
-              <td data-label="Time">${when(r.time)}</td>
+              <td data-label="Time">${rowLink(href, "Transfer details")}${when(r.time)}</td>
               <td data-label="Type">${typeCell(r.type)}</td>
               <td data-label="From">${end(r.from_chain, r.from_address)}</td>
               <td data-label="To">${end(r.to_chain, r.to_address)}</td>

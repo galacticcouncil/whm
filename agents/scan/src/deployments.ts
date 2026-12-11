@@ -294,3 +294,40 @@ export const ORACLE_ROUTES = {
     receiver: { chain: "hydration", address: "0x75f0bc5d807d13073e3f555f0aaf83b538d2b432" },
   },
 } as const;
+
+/**
+ * DIA's oracles on Hydration, by the keys the money market reads: its updater writes each value
+ * straight to the contract, `OracleUpdate(key, value, timestamp)`, no bridge. Each key's
+ * `GatedOracle` (money-market `contracts/GatedOracle.sol`) copies a round only when it is newer and
+ * within its band of a Hydration EMA.
+ */
+export const DIA = {
+  "USDC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x0Ab549550478217a0278Fc537910938Fd5dDBAEb" },
+  "USDT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xe59AE29515A887919D2d821aaa911E504253c078" },
+  "WBTC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xa2Fb2457879D82aec0A7C36A659D17343eC34153" },
+  "DOT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x27f1b2c4E97f0795CAc1F3b5a963432D0d7585a5" },
+  "tBTC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xc5A476618267d147a7f0E94D13a7Bc57321dEB03" },
+  "ETH/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x7f3c81A4b81db5A7f10A3a34298b74630d54a27d" },
+  "PAXG/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x6015A6CB929f3a3527d1c4A6d929ea0F99666Dd7" },
+  "SOL/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x12C2cF3c4767cAe751e529D53e7E4aE6375637d5" },
+  "EUR/USD": { oracle: "0xbf727e7a9104844653e2d2661849236de0ab1787", gate: "0xF66f225AB0911017fC7694fd203091EBbF9fb267" },
+  "HYPE/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x07337CdCfB09cD026118F05a35868E2aBcd4c892" },
+  "ZEC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xE649f0E7df9A7322A8D64B7798328E32953aFBE2" },
+  "NEAR/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x5856eb03Feb28855FF15C6E90baa3495e693562d" },
+} satisfies Record<string, { oracle: string; gate: string }>;
+
+/**
+ * The HOLLAR stablepools' shares on Hydration (money-market `deploy-gated-oracles-hydration`): each
+ * `GatedOracle`'s source is the share's 10-min EMA in HOLLAR at $1, read as a block round, and its
+ * check the day EMA of the share in the pool's other asset × that asset's USD price — DIA can veto
+ * the price, never set it. `asset` is the share's Hydration id.
+ */
+export const POOL_GATES = {
+  "2-Pool-HUSDC": { asset: 110, gate: "0xFcB2e033f55b36f0433317dd1053e02422275B18" },
+  "2-Pool-HUSDT": { asset: 111, gate: "0x7D3eFDBA2C91BF0f1F62De7E444A211db21b4c8f" },
+  "2-Pool-HUSDS": { asset: 112, gate: "0x1323927d15aD1761D7ba2A2d6E93b9c3625d4B43" },
+  "2-Pool-HUSDe": { asset: 113, gate: "0x761f7cF7Fe6a730acB11d36e5786848B93b38E98" },
+  "2-Pool-HUSDC.wh": { asset: 114, gate: "0x7c70a918d8a9ba700aa50F475ff097ec05009dc8" },
+  "2-Pool-HUSDT.wh": { asset: 115, gate: "0x45ffa50A79BE6AAF7bE7a4834a1c1415D7b68800" },
+  "2-Pool-HEURC": { asset: 10_044, gate: "0x31c68d87C2822411df6f6eD45738Ba5925410D13" },
+} satisfies Record<string, { asset: number; gate: string }>;

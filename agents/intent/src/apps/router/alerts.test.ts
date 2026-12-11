@@ -8,7 +8,7 @@ process.env.SCAN_URL ??= "https://scan.example/";
 
 const PATH = "0xcddd98487cfbe7a7e95c52a9cef24da89af11130a7b887df31b804d59a6fb4ef";
 
-test("every router alert is headed router [action], with its level and details", async () => {
+test("every router alert is headed intent-router [action], with its level and details", async () => {
   const { alerts } = await import("./alerts");
   const heads = [
     alerts.quoteKey(["ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc"]),
@@ -18,11 +18,11 @@ test("every router alert is headed router [action], with its level and details",
     alerts.watched(PATH, { key: "swap:7", action: "waiting to swap", details: "Price under the floor", fields: [["Order", "7"]] }),
   ].map((a) => [a.component, a.action, a.level]);
   assert.deepEqual(heads, [
-    ["router", "quote key not accepted", "error"],
-    ["router", "1click unreachable", "error"],
-    ["router", "no pass completing", "error"],
-    ["router", "balance low", "warn"],
-    ["router", "waiting to swap", "warn"],
+    ["intent-router", "quote key not accepted", "error"],
+    ["intent-router", "1click unreachable", "error"],
+    ["intent-router", "no pass completing", "error"],
+    ["intent-router", "balance low", "warn"],
+    ["intent-router", "waiting to swap", "warn"],
   ]);
 });
 

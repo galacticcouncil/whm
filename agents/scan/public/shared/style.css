@@ -499,7 +499,25 @@ main.wrap {
 }
 
 .tbl tbody tr.clickable {
+  position: relative;
   cursor: pointer;
+}
+
+/* The row's own link, covering it; what the row holds that does something else sits above. */
+.tbl tbody tr.clickable .row-link {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.tbl tbody tr.clickable .row-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tbl tbody tr.clickable td :is(a:not(.row-link), button, [title]) {
+  position: relative;
+  z-index: 1;
 }
 
 .tbl tbody tr.clickable:hover {
@@ -797,6 +815,14 @@ a.addr-pill:hover .ext-site {
 .assets .arrow,
 .route .arrow {
   color: var(--text-lowest);
+}
+
+/* ETH an intents v2 trade sent back to its refund address, under what it sold and received. */
+.refund-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--orange);
+  font-size: 12px;
 }
 
 /* A transfer's end: its chain and its account side by side, wrapping only when it must. */

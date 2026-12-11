@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Incidents, summary, type RedisLike } from "./incidents";
+import { Incidents, reprocessPage, summary, type RedisLike } from "./incidents";
 import type { Embed, Message } from "./notify";
 
 /** An in-memory stand-in for the few Redis calls incidents make. */
@@ -87,4 +87,15 @@ test("a contract's refusal is summarised by its name; anything else is cut short
   assert.equal(summary(receipt), "Settle: sign refused by the contract — BelowRouteMinimum");
   assert.equal(summary("relay refused"), "Relay refused");
   assert.equal(summary("x".repeat(400)).length, 300);
+});
+
+test("the reprocess page carries nothing from the request into script: one script, read from its own URL", () => {
+  const hostile = `</script><script>alert(1)</script><img src=x onerror=alert(2)>`;
+  const page = reprocessPage(`app ${hostile}`, hostile);
+  assert.equal(page.match(/<script>/g)?.length, 1);
+  assert.equal(page.match(/<\/script>/g)?.length, 1);
+  assert.ok(!page.includes("<img"));
+  const script = page.slice(page.indexOf("<script>"), page.indexOf("</script>"));
+  assert.ok(!script.includes("alert"));
+  assert.ok(script.includes('new URLSearchParams(location.search).get("token")'));
 });

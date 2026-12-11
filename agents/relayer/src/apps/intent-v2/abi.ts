@@ -6,6 +6,7 @@ export const forwarderAbi = parseAbi([
   "function dispatcher() view returns (bytes32)",
   "function authorizedRelayer(address relayer) view returns (bool)",
   "function authorizedRelayerCount() view returns (uint256)",
+  "function exclusiveWindow() view returns (uint256)",
   "error NotConfigured()",
   "error AlreadyRedeemed()",
   "error SettlementNotReleased(uint64 sequence)",

@@ -48,7 +48,10 @@ export function liveTerms(deadlineAfter: number): Promise<TermsRow[]> {
 }
 
 /**
- * The newest order of one set of terms, published after `publishedAfterMs`.
+ * The newest order of one set of terms published after `publishedAfterMs` whose ETH has been
+ * forwarded — swapped or not. Forwards land out of order when Ethereum gas outruns a ceiling, so the
+ * newest order published may still be waiting on Ethereum while an older one sits credited in `A`.
+ * Swapped, it took `A`'s whole ETH, the older orders' with it; forwarded only, it is the one to swap.
  *
  * @param authPath The terms' `auth_path`.
  * @param publishedAfterMs Unix ms.
@@ -56,7 +59,7 @@ export function liveTerms(deadlineAfter: number): Promise<TermsRow[]> {
  */
 export async function newestOrder(authPath: string, publishedAfterMs: number): Promise<OrderRow | undefined> {
   const r = await get<{ items: OrderRow[] }>(
-    `/api/orders?authPath=${authPath}&publishedAfter=${publishedAfterMs}&limit=1`,
+    `/api/orders?authPath=${authPath}&publishedAfter=${publishedAfterMs}&state=forwarded,swapped&limit=1`,
   );
   return r.items[0];
 }

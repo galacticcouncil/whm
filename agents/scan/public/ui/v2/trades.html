@@ -55,6 +55,7 @@
       import {
         NAV,
         addrLink,
+        amount,
         agoLong,
         asset,
         assetIcon,
@@ -68,10 +69,13 @@
         json,
         live,
         pager,
+        rememberList,
+        rowLink,
         pill,
         statusBadge,
         statusLabel,
         topbar,
+        tradeBadge,
         versionTag,
       } from "/shared/app.js";
 
@@ -83,7 +87,7 @@
 
       const LIMIT = 25;
       const COLS = 6;
-      const STATES = ["pending", "closing", "completed", "refunded", "expired"];
+      const STATES = ["pending", "closing", "completed", "closed", "expired"];
       const el = (id) => document.getElementById(id);
 
       /** What A is credited and sells — the rail's unit. */
@@ -117,6 +121,7 @@
         if (state.state.size) p.set("state", [...state.state].join(","));
         if (page > 1) p.set("page", page);
         history.replaceState(null, "", p.size ? `?${p}` : location.pathname);
+        rememberList();
         el("reset").hidden = !q && state.state.size === 0;
         toggle.count(state.state.size ? 1 : 0);
         return { q, states: [...state.state] };
@@ -140,8 +145,8 @@
         (r.planned ?? r.order_count) > 1 ? pill("Twap", "var(--lavender)") : pill("Swap", "var(--sky)");
 
       /**
-       * What the trade sold — the Hydration asset its ICE orders sold, else the ETH — and what the user
-       * has received so far.
+       * What the trade sold — the Hydration asset its ICE orders sold, else the ETH — what the user
+       * has received so far, and any ETH refunded.
        */
       function assets(r) {
         const d = dest(r);
@@ -154,7 +159,10 @@
           Number(r.received) > 0
             ? asset(r.received, d, r.destination_asset ?? "", chainIcon(destChain(r)))
             : `<span class="asset-chip">${icon(chainIcon(destChain(r)), d?.symbol)}<span class="sym">${esc(d?.symbol ?? r.destination_asset ?? "?")}</span></span>`;
-        return `<span class="assets">${sold}<span class="arrow">→</span>${out}</span>`;
+        const back = r.refunded
+          ? `<span class="refund-note" title="Refunded to ${esc(r.refund_to ?? "")}">↩ ${esc(amount(r.refunded_amount, 18))} ETH</span>`
+          : "";
+        return `<span class="assets">${sold}<span class="arrow">→</span>${out}</span>${back}`;
       }
 
       let shown = new Set();
@@ -170,12 +178,12 @@
             const href = `/v2/trade/${encodeURIComponent(r.auth_path)}`;
             const isNew = fresh && !shown.has(r.auth_path);
             return `<tr class="clickable${isNew ? " row-new" : ""}" data-href="${href}">
-              <td data-label="Time">${when(r.last_at)}</td>
+              <td data-label="Time">${rowLink(href, "Trade details")}${when(r.last_at)}</td>
               <td data-label="Type">${type(r)}</td>
               <td data-label="From">${end("hydration", r.caller)}</td>
               <td data-label="To">${end(destChain(r), r.recipient)}</td>
               <td data-label="Assets">${assets(r)}</td>
-              <td class="r" data-label="Status">${statusBadge(r.status)}</td>
+              <td class="r" data-label="Status">${tradeBadge(r)}</td>
             </tr>`;
           })
           .join("");

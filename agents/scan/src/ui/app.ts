@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 
+import cors from "@fastify/cors";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 
 import { banner } from "../banner";
@@ -51,6 +52,7 @@ const PASS = ["content-type", "cache-control", "x-accel-buffering"];
 async function main(): Promise<void> {
   banner(NAME);
   const app = Fastify({ logger: false });
+  await app.register(cors, { origin: true });
 
   app.get("/api/health", async () => ({ ok: true, apps: APPS }));
   app.get("/", async (_req, reply) => reply.redirect("/transfers"));
@@ -95,11 +97,17 @@ async function main(): Promise<void> {
     return forward(req, reply, name, "/api/events");
   });
 
-  app.get("/api/transfers/filters", (req, reply) => forward(req, reply, "transfers", "/api/filters"));
+  app.get("/api/transfers/filters", (req, reply) =>
+    forward(req, reply, "transfers", "/api/filters"),
+  );
   app.get("/api/transfers", (req, reply) => forward(req, reply, "transfers", "/api/transfers"));
-  app.get<Rest>("/api/transfers/*", (req, reply) => forward(req, reply, "transfers", `/api/transfers/${req.params["*"]}`));
+  app.get<Rest>("/api/transfers/*", (req, reply) =>
+    forward(req, reply, "transfers", `/api/transfers/${req.params["*"]}`),
+  );
   app.get("/api/feeds", (req, reply) => forward(req, reply, "feeds", "/api/feeds"));
-  app.get<Rest>("/api/feeds/*", (req, reply) => forward(req, reply, "feeds", `/api/feeds/${req.params["*"]}`));
+  app.get<Rest>("/api/feeds/*", (req, reply) =>
+    forward(req, reply, "feeds", `/api/feeds/${req.params["*"]}`),
+  );
   app.get<Rest>("/api/v1/*", (req, reply) => forward(req, reply, "v1", `/api/${req.params["*"]}`));
   app.get<Rest>("/api/v2/*", (req, reply) => forward(req, reply, "v2", `/api/${req.params["*"]}`));
 

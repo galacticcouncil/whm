@@ -58,3 +58,15 @@ export function pickCoin(coins: Coin[], config: ConnectorConfig, balance: bigint
   if (fitting.length === 0) throw new Error(`no coin covers ${need}`);
   return fitting[0][0].replace("@", ":");
 }
+
+/**
+ * Take a coin a signed withdrawal spends out of the pass's set, so the next account picks another —
+ * the set is read once per pass and no longer shows it.
+ *
+ * @param coins The pass's coin set, changed in place.
+ * @param coin The coin as `pickCoin` returned it, `txid:vout`.
+ */
+export function spend(coins: Coin[], coin: string): void {
+  const i = coins.findIndex(([id]) => id.replace("@", ":") === coin);
+  if (i >= 0) coins.splice(i, 1);
+}
