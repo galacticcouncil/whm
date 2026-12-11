@@ -17,6 +17,7 @@
     "migrate:basejump-base": "bash sh/migrate-basejump-base.sh",
     "migrate:basejump-ethereum": "bash sh/migrate-basejump-ethereum.sh",
     "migrate:basejump-landing-upgrade": "bash sh/migrate-basejump-landing-upgrade.sh",
+    "migrate:basejump-receiver-upgrade": "bash sh/migrate-basejump-receiver-upgrade.sh",
     "migrate:oracle-relay-solana": "bash sh/migrate-oracle-relay-solana.sh",
     "migrate:oracle-relay-ethereum": "bash sh/migrate-oracle-relay-ethereum.sh",
     "migrate:oracle-relay-robinhood": "bash sh/migrate-oracle-relay-robinhood.sh",

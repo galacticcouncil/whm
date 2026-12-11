@@ -1,17 +1,26 @@
 /**
  * The queued-payout keeper over an in-memory landing that applies `fulfillPending`'s rules
- * (contracts/src/basejump/BasejumpLanding.sol:98-111: pay the head when the pool covers it, else
- * revert; a success moves `pendingHead` by one), with a mock clock. Money rows (S1-S7, S11, S13):
- * one send per head, no send while a send is unobserved, no spin on an unpayable head. Alert rows
- * (S8-S12c, A1, A2, B1-B4): each row of the README's alert table.
+ * (contracts/src/basejump/BasejumpLanding.sol, `fulfillPending`: pay the head when the pool covers
+ * it, else revert; a success moves `pendingHead` by one) and, when `parkable`, `parkPending`'s
+ * (refuse an unfunded head; pay it if its dispatch succeeds, else move it to `parkedTransfers`;
+ * either way the head moves by one), with a mock clock. Parked entries live in mock storage at
+ * `parkedEntrySlot(id)` + 0..2 and stay there whichever implementation is live, as on chain. Money rows (S1-S7, S11, S13, P1, P2, P4):
+ * one send per head, no send while a send is unobserved, no spin on an unpayable head, park only a
+ * funded head whose dispatch fails. Alert rows (S8-S12c, A1, A2, B1-B4, P1, P3): each row of the
+ * README's alert table. Park-read rows (P5-P10, GA2, C1a, C1b, R1, R3, R9, L1, W2): the entry is
+ * read from storage on any implementation, any failed or malformed word is "not read", never
+ * "paid". Finalized rows (F1-F4): the head and the words are read at the finalized head, at one
+ * block; the mock keeps each sealed block's state, so a read not pinned to that block answers wrong.
  *
  * Run: `pnpm test` in agents/relayer (node:test through the root's tsx; no RPC, no Redis).
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createPublicClient, custom, toHex } from "viem";
+
 import logger from "../../logger";
-import { createPayoutKeeper } from "./payouts";
+import { createPayoutKeeper, parkedEntrySlot } from "./payouts";
 
 logger.silent = true;
 
@@ -20,7 +29,49 @@ const SRC = "0x0000000000000000000000000000000000000015" as const;
 const DEST = "0x0000000100000000000000000000000000000015" as const;
 const MIN = 60_000;
 
-type Rcpt = { transactionHash: string; status: "success" | "reverted" };
+type Rcpt = { transactionHash: string; status: "success" | "reverted"; blockNumber: bigint };
+
+/**
+ * Implementations behind the landing proxy, before and after the FIFO / park upgrade. The keeper no
+ * longer reads either; the mock still answers the ERC-1967 slot and the code, so that a keeper that
+ * decided anything from the live implementation (the code gate it had before) is observable (GA2).
+ */
+const ERC1967_IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+const IMPL_V1 = "0x00000000000000000000000000000000000000b1";
+const IMPL_V2 = "0x00000000000000000000000000000000000000b2";
+/** Stand-in bytecode: dispatch PUSH4s only (`fulfillPending`, a filler); V2 also `parkedTransfers(uint256)` (0x3abcdfc4). */
+const CODE = {
+  [IMPL_V1]: "0x6080604052" + "633404563d" + "63c5f9c6c8",
+  [IMPL_V2]: "0x6080604052" + "633404563d" + "63c5f9c6c8" + "633abcdfc4",
+} as Record<string, string>;
+
+/**
+ * The error viem itself builds from a node's JSON-RPC error answer to `eth_getStorageAt` (a real
+ * client over a `custom` transport), so the keeper sees exactly what production hands it.
+ *
+ * Forms measured on a public Hydration RPC 2026-11-09 (review-37-combined, for `eth_call`): a revert
+ * is `-32603 "VM Exception while processing transaction: revert"` with data 0x, and a node fault is
+ * `-32603 "failed to retrieve Runtime Api version"`: the same code. The keeper classifies none of
+ * them; every one is "not read".
+ */
+async function viemErr(err: { code: number; message: string; data?: string }, slot: string): Promise<unknown> {
+  const c = createPublicClient({
+    transport: custom({
+      async request({ method }) {
+        if (method === "eth_getStorageAt") throw Object.assign(new Error(err.message), err);
+        throw new Error("unexpected " + method);
+      },
+    }, { retryCount: 0 }),
+  });
+  try {
+    await c.getStorageAt({ address: LANDING, slot: slot as `0x${string}` });
+  } catch (e) {
+    return e;
+  }
+  throw new Error("no error");
+}
+const LIVE_REVERT = { code: -32603, message: "VM Exception while processing transaction: revert", data: "0x" };
+const NODE_FAULT = { code: -32603, message: "failed to retrieve Runtime Api version" };
 
 function world() {
   const w = {
@@ -29,38 +80,77 @@ function world() {
     amounts: new Map<bigint, bigint>(),
     pool: 0n,
     receipts: new Map<string, Rcpt>(),
-    sends: [] as { hash: string; headAtSend: bigint }[],
+    sends: [] as { hash: string; headAtSend: bigint; fn: string }[],
+    calls: [] as string[], // every simulate and write, as "simulate:fn" / "write:fn"
+    parkable: false, // the landing has parkPending (the FIFO / park upgrade)
+    block: 1n, // the chain's block number; each mined call is its own block
+    parked: new Map<bigint, bigint>(), // id -> amount, in storage at parkedEntrySlot(id)
+    parkedSrc: new Map<bigint, bigint>(), // a parked entry's source-asset word, when not SRC
+    parkedWords: new Map<bigint, bigint[]>(), // an entry's three raw words, overriding the two maps above
+    // Per-block history: the state at the end of each sealed block, so a read pinned to a block
+    // answers that block's state. Direct mutations by a test belong to the latest block.
+    history: new Map<bigint, { head: bigint; parked: Map<bigint, bigint>; src: Map<bigint, bigint>; words: Map<bigint, bigint[]> }>(),
+    finalizedLag: 0n, // the finalized head is this many blocks behind the latest
+    finalizedFails: false, // the finalized block read fails
+    // reads of an entry's first word (one per entry read), with the block asked for
+    parkedReads: [] as { id: bigint; blockNumber: bigint | undefined }[],
     reads: 0,
     staleHead: undefined as bigint | undefined, // next pendingHead read returns this once
     dispatchFails: new Set<bigint>(),
     // what happens on writeContract: "mine" now, "hold" (never mined unless released), or custom
-    onSend: (hash: string) => w.mine(hash),
+    onSend: (hash: string, fn: string) => w.mine(hash, fn),
     onWait: async (_hash: string) => {},
     replaceWith: undefined as undefined | ((hash: string) => Rcpt | undefined),
     enqueue(amount: bigint) {
       w.amounts.set(w.tail, amount);
       w.tail++;
     },
-    exec(): "success" | "reverted" {
+    exec(fn = "fulfillPending"): "success" | "reverted" {
+      if (fn === "parkPending" && !w.parkable) return "reverted";
       if (w.head >= w.tail) return "reverted";
       const amt = w.amounts.get(w.head)!;
       if (w.pool < amt) return "reverted";
-      if (w.dispatchFails.has(w.head)) return "reverted";
+      if (w.dispatchFails.has(w.head)) {
+        if (fn !== "parkPending") return "reverted";
+        w.parked.set(w.head, amt); // parked: reserved, not paid
+        w.amounts.delete(w.head);
+        w.head++;
+        return "success";
+      }
       w.pool -= amt;
       w.amounts.delete(w.head);
       w.head++;
       return "success";
     },
-    mine(hash: string) {
-      w.receipts.set(hash, { transactionHash: hash, status: w.exec() });
+    /** Seal the latest block (record its end state) and start the next one. */
+    seal() {
+      w.history.set(w.block, {
+        head: w.head,
+        parked: new Map(w.parked),
+        src: new Map(w.parkedSrc),
+        words: new Map(w.parkedWords),
+      });
+      w.block++;
+    },
+    /** The state a read at `b` sees: a sealed block's, or the latest. */
+    at(b: bigint | undefined) {
+      if (b === undefined || b >= w.block) return { head: w.head, parked: w.parked, src: w.parkedSrc, words: w.parkedWords };
+      const h = w.history.get(b);
+      if (!h) throw new Error(`no state at block ${b}`);
+      return h;
+    },
+    mine(hash: string, fn = "fulfillPending") {
+      w.seal();
+      w.receipts.set(hash, { transactionHash: hash, status: w.exec(fn), blockNumber: w.block });
     },
   };
   let n = 0;
   const publicClient: any = {
-    async readContract({ functionName, args }: any) {
+    async readContract({ functionName, args, blockNumber }: any) {
       w.reads++;
       switch (functionName) {
         case "pendingHead": {
+          if (blockNumber !== undefined) return w.at(blockNumber).head;
           if (w.staleHead !== undefined) {
             const s = w.staleHead;
             w.staleHead = undefined;
@@ -83,15 +173,47 @@ function world() {
       }
       throw new Error("unexpected read " + functionName);
     },
-    async simulateContract() {
+    async simulateContract({ functionName }: any) {
       w.reads++;
+      w.calls.push("simulate:" + functionName);
+      if (functionName === "parkPending" && !w.parkable) throw new Error("execution reverted");
       if (w.head >= w.tail) throw new Error("NoPendingTransfers");
       if (w.pool < w.amounts.get(w.head)!) throw new Error("InsufficientBalance");
-      if (w.dispatchFails.has(w.head)) throw new Error("DispatchFailed");
+      if (functionName !== "parkPending" && w.dispatchFails.has(w.head)) throw new Error("DispatchFailed");
       return {};
     },
-    async getBlock() {
-      return { baseFeePerGas: null };
+    async getBlockNumber() {
+      return w.block;
+    },
+    // The landing's storage, independent of the implementation: slot 8's entries (parkedTransfers).
+    async getStorageAt({ address, slot, blockNumber }: any) {
+      assert.equal(address, LANDING);
+      assert.match(slot, /^0x[0-9a-f]{64}$/, "a storage slot is sent as a 32-byte word"); // as measured on a live node
+      if (slot === ERC1967_IMPL_SLOT) return "0x" + (w.parkable ? IMPL_V2 : IMPL_V1).slice(2).padStart(64, "0");
+      const s = BigInt(slot);
+      for (let id = 0n; id <= w.tail; id++) {
+        const k = s - parkedEntrySlot(id);
+        if (k < 0n || k > 2n) continue;
+        if (k === 0n) w.parkedReads.push({ id, blockNumber });
+        const st = w.at(blockNumber);
+        const amt = st.parked.get(id);
+        const word =
+          st.words.get(id)?.[Number(k)] ??
+          (amt === undefined ? 0n : [st.src.get(id) ?? BigInt(SRC), amt, BigInt("0x" + "11".repeat(32))][Number(k)]);
+        return toHex(word, { size: 32 });
+      }
+      throw new Error("unexpected slot " + slot);
+    },
+    async getCode({ address }: any) {
+      return CODE[address];
+    },
+    async getBlock({ blockTag }: any = {}) {
+      if (blockTag === "finalized") {
+        if (w.finalizedFails) throw new Error("finalized head read failed");
+        const f = w.block - w.finalizedLag;
+        return { number: f < 1n ? 1n : f, baseFeePerGas: null };
+      }
+      return { number: w.block, baseFeePerGas: null };
     },
     async getGasPrice() {
       return 1n;
@@ -116,10 +238,11 @@ function world() {
   };
   const wallet: any = {
     chain: { id: 222222, name: "hydration" },
-    async writeContract() {
+    async writeContract({ functionName }: any) {
       const hash = "0x" + (++n).toString(16).padStart(64, "0");
-      w.sends.push({ hash, headAtSend: w.head });
-      w.onSend(hash);
+      w.sends.push({ hash, headAtSend: w.head, fn: functionName });
+      w.calls.push("write:" + functionName);
+      w.onSend(hash, functionName);
       return hash;
     },
   };
@@ -239,7 +362,7 @@ test("S4 a replacement receipt (other hash, success) is not progress: round ends
   e.w.pool = 100_000_000n;
   const { k } = keeperFor(e, { t: 0 });
   e.w.onSend = () => {}; // ours never mines
-  e.w.replaceWith = () => ({ transactionHash: "0x" + "ee".repeat(32), status: "success" });
+  e.w.replaceWith = () => ({ transactionHash: "0x" + "ee".repeat(32), status: "success", blockNumber: 1n });
   await k.poke();
   assert.equal(e.w.sends.length, 1);
 });
@@ -257,7 +380,7 @@ test("S5 an unmined send: 1 send over 51 pokes, 5 reads per poke", async () => {
   assert.equal((e.w.reads - r0) / 50, 5);
 });
 
-test("S6 an unpayable head (dispatch fails) behind a funded pool: 0 sends over 50 pokes", async () => {
+test("S6 an unpayable head (dispatch fails) behind a funded pool, landing without parkPending: 0 sends over 50 pokes", async () => {
   const e = world();
   for (let i = 0; i < 5; i++) e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
@@ -266,7 +389,8 @@ test("S6 an unpayable head (dispatch fails) behind a funded pool: 0 sends over 5
   const r0 = e.w.reads;
   for (let i = 0; i < 50; i++) await k.poke();
   assert.equal(e.w.sends.length, 0);
-  assert.equal(e.w.reads - r0, 302);
+  // per poke: head, tail, entry, route, balance, simulate fulfillPending, simulate parkPending
+  assert.equal(e.w.reads - r0, 352);
 });
 
 test("S7 a success, then an on-chain revert of the next head ends the round at 2 sends", async () => {
@@ -365,7 +489,7 @@ test("S8b crash loop every 26 min for 24 h, pool short: 0 posts", async () => {
   assert.equal(total, 0);
 });
 
-test("S9 waiting, dispatch fails: 1 post in 24 h with 145 entries arriving behind it", async () => {
+test("S9 waiting, dispatch fails, landing without parkPending: 1 post in 24 h with 145 entries arriving behind it", async () => {
   const e = world();
   e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
@@ -698,4 +822,656 @@ test("B5 OK when the oldest age falls below 15 min with the queue not empty", as
     "OK queued Basejump backlog on landing `0x00000000000000000000000000000000000000aa` cleared (oldest payout #2 is 3 min old)",
   ]);
   assert.equal(headWarns(posts).length, 0);
+});
+
+// ── Park rows (the FIFO / park landing) ──
+
+const parkWarns = (posts: string[]) => posts.filter((p) => / parked on landing /.test(p));
+
+test("P1 a funded head whose dispatch fails is parked once, the 4 behind it are paid; 1 park alert; never fulfillParked", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 5; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  await k.poke();
+  assert.equal(e.w.sends.length, 1); // a park ends the round
+  for (let i = 0; i < 50; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.deepEqual(
+    e.w.sends.map((s) => [s.fn, s.headAtSend]),
+    [
+      ["parkPending", 0n],
+      ["fulfillPending", 1n],
+      ["fulfillPending", 2n],
+      ["fulfillPending", 3n],
+      ["fulfillPending", 4n],
+    ],
+  );
+  assert.equal(e.w.head, 5n);
+  assert.deepEqual([...e.w.parked.keys()], [0n]);
+  assert.equal(e.w.pool, 92_000_000n); // the parked 2 USDC stays in the pool
+  assert.deepEqual(posts, [
+    "WARN queued Basejump payout #0 of 2 USDC (asset 21) parked on landing " +
+      "`0x00000000000000000000000000000000000000aa`: parkedTransfers(0) holds it, recipient 0x" +
+      "11".repeat(32) +
+      ", by this keeper's parkPending 0x" +
+      "1".padStart(64, "0") +
+      " with the pool holding 100 USDC (asset 21).",
+  ]);
+  assert.ok(!e.w.calls.some((c) => c.includes("fulfillParked")));
+});
+
+test("P2 a head whose dispatch fails is never parked while the pool is short; parked once funded", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 3_000_000n - 1_000_001n; // short of the head
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 120 * MIN; clock.t += MIN) await k.poke();
+  assert.deepEqual(e.w.calls.filter((c) => c.includes("parkPending")), []);
+  assert.equal(e.w.sends.length, 0);
+  assert.equal(headWarns(posts).length, 1);
+  assert.match(headWarns(posts)[0], /payout #0 .*the pool holds 1\.999999 USDC/);
+  assert.equal(parkWarns(posts).length, 0);
+  e.w.pool = 4_000_000n;
+  clock.t += MIN;
+  await k.poke();
+  clock.t += MIN;
+  await k.poke();
+  assert.deepEqual(e.w.sends.map((s) => s.fn), ["parkPending", "fulfillPending"]);
+  assert.equal(parkWarns(posts).length, 1);
+});
+
+test("P3 parks by someone else are alerted once each from parkedTransfers; no 'paid' OK for a parked head", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 4; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  assert.equal(headWarns(posts).length, 1); // #0 waiting
+  // another caller parks #0 and #1 between two polls
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  e.w.dispatchFails.add(1n);
+  assert.equal(e.w.exec("parkPending"), "success");
+  assert.equal(e.w.exec("parkPending"), "success");
+  e.w.pool = 0n;
+  for (let i = 0; i < 10; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  const parks = parkWarns(posts);
+  assert.equal(parks.length, 2);
+  assert.match(parks[0], /^WARN queued Basejump payout #0 of 2 USDC \(asset 21\) parked on landing .*parkedTransfers\(0\) holds it, recipient 0x(11){32}; head then 2\.$/);
+  assert.match(parks[1], /^WARN queued Basejump payout #1 .*parkedTransfers\(1\) holds it/);
+  assert.ok(!posts.some((p) => p.startsWith("OK queued Basejump payout #0")));
+  assert.equal(e.w.sends.length, 0);
+});
+
+test("P4 a parkPending that pays (the dispatch succeeds by inclusion): no park alert, the rest paid", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  e.w.onSend = (h, fn) => {
+    e.w.dispatchFails.delete(0n); // e.g. the recipient's account was funded meanwhile
+    e.w.mine(h, fn);
+  };
+  const { k, posts } = keeperFor(e, { t: 0 });
+  for (let i = 0; i < 5; i++) await k.poke();
+  assert.deepEqual(e.w.sends.map((s) => s.fn), ["parkPending", "fulfillPending", "fulfillPending"]);
+  assert.equal(e.w.head, 3n);
+  assert.equal(e.w.parked.size, 0);
+  assert.deepEqual(posts, []);
+});
+
+test("L1 parkedEntrySlot is keccak256(abi.encode(id, 8)), the literal BasejumpLandingTest pins against the contract", () => {
+  // `cast keccak $(cast abi-encode "f(uint256,uint256)" <id> 8)`; the forge test asserts the id-0 literal.
+  assert.equal(parkedEntrySlot(0n), 0x5eff886ea0ce6ca488a3d6e336d6c0f75f46d19b42c06ce5ee98e42c96d256c7n);
+  assert.equal(parkedEntrySlot(1n), 0xad67d757c34507f157cacfa2e3153e9f260a2244f30428821be7be64587ac55fn);
+});
+
+/** Make `getStorageAt` throw (as `fail` decides per call) before the mock storage answers. */
+function failStorage(e: ReturnType<typeof world>, fail: (slot: string) => Promise<unknown> | undefined) {
+  const real = e.clients.publicClient.getStorageAt;
+  e.clients.publicClient.getStorageAt = async (q: any) => {
+    const err = fail(q.slot);
+    if (err) throw await err;
+    return real(q);
+  };
+}
+
+test("P5 a head that left with an alert out, its parked slot unreadable: no OK while unread, 'paid' once read", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  let down = true;
+  failStorage(e, () => (down ? Promise.resolve(new Error("rpc down")) : undefined));
+  e.w.pool = 2_000_000n;
+  e.w.exec(); // someone else pays #0
+  for (let i = 0; i < 5; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.deepEqual(posts.filter((p) => p.startsWith("OK queued Basejump payout #0")), []);
+  down = false;
+  clock.t += MIN;
+  await k.poke();
+  assert.deepEqual(
+    posts.filter((p) => p.startsWith("OK queued Basejump payout #0")),
+    [`OK queued Basejump payout #0 paid (head now 1 at finalized block ${e.w.block})`],
+  );
+  assert.equal(parkWarns(posts).length, 0);
+});
+
+test("P6 a landing that never had parking: a head that left reads paid, from its empty slot read at the scan block", async () => {
+  const e = world(); // parkable false: the pre-upgrade implementation, no parkPending
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  e.w.pool = 2_000_000n;
+  clock.t += MIN;
+  await k.poke();
+  assert.deepEqual(
+    posts.filter((p) => p.startsWith("OK queued Basejump payout #0")),
+    ["OK queued Basejump payout #0 paid (head now 1)"],
+  );
+  assert.deepEqual(e.w.parkedReads, [{ id: 0n, blockNumber: e.w.block }]);
+});
+
+test("P10 a history of 60 paid entries on a landing that never parked: the startup scan reads every id (32-byte slots, id 57's has a leading zero byte) and the head reads paid", async () => {
+  const e = world(); // pre-upgrade implementation
+  e.w.head = 60n; // 0..59 were paid before this process started
+  e.w.tail = 60n;
+  e.w.enqueue(2_000_000n); // #60
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  assert.deepEqual(new Set(e.w.parkedReads.map((r) => r.id)).size, 60);
+  e.w.pool = 2_000_000n;
+  clock.t += MIN;
+  await k.poke();
+  assert.deepEqual(
+    posts.filter((p) => p.startsWith("OK queued Basejump payout #60")),
+    ["OK queued Basejump payout #60 paid (head now 61)"],
+  );
+  assert.equal(parkWarns(posts).length, 0);
+});
+
+// ── Finalized-head rows: the paid / parked decision is read only at Hydration's finalized head ──
+
+const okFor = (posts: string[], id: number) => posts.filter((p) => p.startsWith(`OK queued Basejump payout #${id} `));
+
+test("F1 own payout on a block not yet finalized: no 'paid' until the finalized head reaches it; head and words at that block", async () => {
+  const e = world();
+  e.w.finalizedLag = 3n;
+  for (let i = 0; i < 5; i++) e.w.seal(); // a chain longer than the lag
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke(); // waiting alert out on #0
+  e.w.pool = 2_000_000n;
+  clock.t += MIN;
+  await k.poke(); // the keeper pays #0
+  assert.equal(e.w.head, 1n);
+  const paidAt = e.w.receipts.get(e.w.sends[0].hash)!.blockNumber;
+  for (let i = 0; i < 3; i++) {
+    clock.t += MIN;
+    await k.poke();
+    assert.deepEqual(okFor(posts, 0), [], `finalized ${e.w.block - e.w.finalizedLag} < ${paidAt}`);
+    e.w.seal();
+  }
+  clock.t += MIN;
+  await k.poke(); // finalized = latest - 3 = the paying block
+  assert.equal(e.w.block - e.w.finalizedLag, paidAt);
+  assert.deepEqual(okFor(posts, 0), [`OK queued Basejump payout #0 paid (head now 1 at finalized block ${paidAt})`]);
+  const read = e.w.parkedReads.find((r) => r.id === 0n)!;
+  assert.equal(read.blockNumber, paidAt);
+});
+
+test("F2 latest shows #0 paid, the canonical chain parks it (the latest blocks retracted): parked alert, never 'paid'", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.finalizedLag = 3n;
+  for (let i = 0; i < 5; i++) e.w.seal();
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke(); // waiting alert out on #0
+  e.w.pool = 2_000_000n;
+  assert.equal(e.w.exec(), "success"); // someone pays #0 on a best block...
+  e.w.pool = 0n;
+  e.w.seal();
+  for (let i = 0; i < 3; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  // ...which is retracted: on the canonical chain #0 was parked instead (head 1 either way).
+  e.w.parked.set(0n, 2_000_000n);
+  const finalizedNow = e.w.block - e.w.finalizedLag;
+  for (const [b, st] of e.w.history) if (b > finalizedNow && st.head === 1n) st.parked = new Map(e.w.parked);
+  for (let i = 0; i < 5; i++) {
+    e.w.seal();
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /^WARN queued Basejump payout #0 .*parkedTransfers\(0\) holds it/);
+  assert.deepEqual(okFor(posts, 0), []);
+});
+
+test("F3 own park on a block not yet finalized: the alert waits for the finalized head and keeps the park's detail", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.finalizedLag = 2n;
+  for (let i = 0; i < 5; i++) e.w.seal();
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  await k.poke(); // the keeper parks #0
+  assert.deepEqual(e.w.sends.map((s) => s.fn), ["parkPending"]);
+  assert.equal(parkWarns(posts).length, 0); // the receipt's block is not finalized yet
+  const parkedAt = e.w.receipts.get(e.w.sends[0].hash)!.blockNumber;
+  e.w.seal();
+  e.w.seal();
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(
+    parkWarns(posts)[0],
+    /^WARN queued Basejump payout #0 .*holds it, recipient 0x(11){32}, by this keeper's parkPending 0x0+1 with the pool holding 100 USDC \(asset 21\); head then 1\.$/,
+  );
+  assert.ok(e.w.parkedReads.some((r) => r.id === 0n && r.blockNumber === parkedAt));
+});
+
+test("F4 the finalized head cannot be read: nothing is read, no OK, never 'paid'; read once it answers", async () => {
+  const e = world();
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  e.w.finalizedFails = true;
+  e.w.pool = 2_000_000n;
+  for (let i = 0; i < 5; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(e.w.head, 1n); // paying does not wait for finality
+  assert.deepEqual(okFor(posts, 0), []);
+  assert.deepEqual(e.w.parkedReads, []);
+  e.w.finalizedFails = false;
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(okFor(posts, 0).length, 1);
+  assert.match(okFor(posts, 0)[0], / paid /);
+});
+
+const stallWarns = (posts: string[]) => posts.filter((p) => / parked check on landing .* stalled at #/.test(p));
+const stallOks = (posts: string[]) => posts.filter((p) => p.startsWith("OK queued Basejump parked check"));
+
+test("ST1 finalized head never readable, own park of a funded head: one stall WARN in 24 h, nothing says paid; the park alert once it answers", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  e.w.finalizedFails = true;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 24 * 60 * MIN; clock.t += MIN) await k.poke();
+  assert.deepEqual(e.w.sends.map((s) => [s.fn, s.headAtSend]), [["parkPending", 0n], ["fulfillPending", 1n], ["fulfillPending", 2n]]);
+  assert.equal(stallWarns(posts).length, 1);
+  assert.match(stallWarns(posts)[0], /stalled at #0 for 15 min \(head now 3\): last read failed: finalized head read failed\./);
+  assert.ok(!posts.some((p) => / paid/.test(p)));
+  assert.equal(posts.length, 1);
+  e.w.finalizedFails = false;
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /payout #0 .*by this keeper's parkPending/);
+  assert.deepEqual(stallOks(posts), [
+    "OK queued Basejump parked check on landing `0x00000000000000000000000000000000000000aa` resumed: read back to #3 (head now 3).",
+  ]);
+});
+
+test("ST2 short read failures and the finalized lag stay below the stall threshold: no stall alert", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.finalizedLag = 2n;
+  for (let i = 0; i < 5; i++) e.w.seal();
+  for (let i = 0; i < 4; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  let n = 0;
+  failStorage(e, () => (n++ % 7 === 0 ? Promise.resolve(new Error("blip")) : undefined));
+  for (let i = 0; i < 120; i++) {
+    clock.t += MIN;
+    await k.poke();
+    if (i % 3 === 0) e.w.seal(); // blocks keep coming, so the finalized head moves
+  }
+  assert.equal(e.w.head, 4n);
+  assert.deepEqual(stallWarns(posts), []);
+});
+
+test("ST3 a scan stuck on an unreadable word alerts once at the threshold, and a later stall alerts again", async () => {
+  const e = world();
+  for (let i = 0; i < 2; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 4_000_000n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock, { scanStallAfterMs: 5 * MIN });
+  let down = true;
+  failStorage(e, () => (down ? viemErr(NODE_FAULT, "0x" + "00".repeat(32)) : undefined));
+  for (let i = 0; i < 4; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(stallWarns(posts).length, 0); // 4 min < 5
+  for (let i = 0; i < 30; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(stallWarns(posts).length, 1);
+  down = false;
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(stallOks(posts).length, 1);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 2_000_000n;
+  down = true; // #2 is paid while reads fail again: a new stall at #2
+  clock.t += MIN;
+  await k.poke();
+  for (let i = 0; i < 10; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(e.w.head, 3n);
+  assert.equal(stallWarns(posts).length, 2);
+  assert.ok(!posts.some((p) => / paid/.test(p)));
+});
+
+test("ST4 a stale latest head (at or below the scan) during a stall posts no 'resumed' and keeps the clock; one true OK once it advances", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  e.w.finalizedFails = true;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 20 * MIN; clock.t += MIN) await k.poke();
+  assert.equal(e.w.head, 3n);
+  assert.equal(stallWarns(posts).length, 1);
+  const n = posts.length;
+  for (let i = 1; i <= 180; i++) {
+    if (i % 10 === 0) e.w.staleHead = 0n; // a lagging backend answers pendingHead 0 once
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.deepEqual(posts.slice(n), []); // no false "resumed", and the stall stays alerted (no second WARN)
+  e.w.finalizedFails = false;
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /payout #0 .*by this keeper's parkPending/);
+  assert.equal(stallOks(posts).length, 1);
+  assert.match(stallOks(posts)[0], /resumed: read back to #3 \(head now 3\)/);
+  assert.equal(stallWarns(posts).length, 1);
+});
+
+test("W2 a parked entry whose only non-zero word is the recipient is still parked", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  e.w.head = 1n; // #0 left the head by a park whose words are (0, 0, recipient)
+  e.w.parkedWords.set(0n, [0n, 0n, BigInt("0x" + "22".repeat(32))]);
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /payout #0 .*recipient 0x(22){32}/);
+  assert.deepEqual(okFor(posts, 0), []);
+});
+
+test("GA2 parked under V2, then rolled back to an implementation without parkedTransfers: alerted parked, never 'paid'", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke(); // waiting alert out on #0
+  assert.equal(headWarns(posts).length, 1);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  assert.equal(e.w.exec("parkPending"), "success"); // someone else parks #0 under V2
+  e.w.pool = 0n;
+  e.w.parkable = false; // the TC rolls the proxy back before the keeper reads #0
+  for (let i = 0; i < 10; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /^WARN queued Basejump payout #0 of 2 USDC \(asset 21\) parked on landing .*parkedTransfers\(0\) holds it, recipient 0x(11){32}; head then 1\.$/);
+  assert.ok(!posts.some((p) => p.startsWith("OK queued Basejump payout #0")));
+  // A restart after the rollback finds it too.
+  const B = keeperFor(e, clock);
+  await B.k.poke();
+  assert.equal(parkWarns(B.posts).length, 1);
+});
+
+test("P7 one word of a parked entry unreadable or malformed: the entry is not read, the scan stops there, no OK, never 'paid'", async () => {
+  const answers: Array<[string, (slot: string) => Promise<unknown> | undefined]> = [
+    ["word 2 node fault", (slot) => (BigInt(slot) === parkedEntrySlot(0n) + 2n ? viemErr(NODE_FAULT, slot) : undefined)],
+    ["word 1 revert", (slot) => (BigInt(slot) === parkedEntrySlot(0n) + 1n ? viemErr(LIVE_REVERT, slot) : undefined)],
+  ];
+  for (const [label, fail] of answers) {
+    const e = world();
+    e.w.enqueue(2_000_000n);
+    e.w.enqueue(2_000_000n);
+    e.w.pool = 0n;
+    const clock = { t: 0 };
+    const { k, posts } = keeperFor(e, clock);
+    for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+    failStorage(e, fail);
+    e.w.pool = 4_000_000n;
+    clock.t += MIN;
+    await k.poke(); // #0 and #1 paid; neither slot read
+    for (let i = 0; i < 3; i++) await k.poke();
+    assert.equal(e.w.head, 2n, label);
+    assert.deepEqual(
+      posts.filter((p) => p.startsWith("OK queued Basejump payout #0")),
+      [], // not read: no all-clear
+      label,
+    );
+  }
+  for (const bad of [undefined, "0x", "0xzz", "0x" + "0".repeat(65)]) {
+    const e = world();
+    e.w.enqueue(2_000_000n);
+    e.w.enqueue(2_000_000n);
+    e.w.pool = 0n;
+    const clock = { t: 0 };
+    const { k, posts } = keeperFor(e, clock);
+    for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+    const real = e.clients.publicClient.getStorageAt;
+    e.clients.publicClient.getStorageAt = async (q: any) =>
+      BigInt(q.slot) === parkedEntrySlot(0n) + 1n ? bad : real(q);
+    e.w.pool = 2_000_000n;
+    clock.t += MIN;
+    await k.poke();
+    assert.deepEqual(
+      posts.filter((p) => p.startsWith("OK queued Basejump payout #0")),
+      [], // not read: no all-clear
+      String(bad),
+    );
+  }
+});
+
+test("P9 a parked entry whose source-asset word is zero is still parked (any non-zero word holds it)", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 0n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke();
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  assert.equal(e.w.exec("parkPending"), "success");
+  e.w.parkedSrc.set(0n, 0n); // setDestAsset accepts source asset 0, so a real entry can hold it
+  e.w.pool = 0n;
+  clock.t += MIN;
+  await k.poke();
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /^WARN queued Basejump payout #0 .*parkedTransfers\(0\) holds it/);
+  assert.ok(!posts.some((p) => p.startsWith("OK queued Basejump payout #0")));
+});
+
+test("C1a upgraded landing, someone else parks #0, ONE storage word read of its parked entry fails (-32603): 1 park alert, never 'paid'", async () => {
+  for (const fault of [NODE_FAULT, LIVE_REVERT, { code: -32603, message: "Internal error" }]) {
+    const e = world();
+    e.w.parkable = true;
+    e.w.enqueue(2_000_000n);
+    e.w.enqueue(2_000_000n);
+    e.w.pool = 0n;
+    const clock = { t: 0 };
+    const { k, posts } = keeperFor(e, clock);
+    for (clock.t = 0; clock.t <= 31 * MIN; clock.t += MIN) await k.poke(); // waiting alert out on #0
+    e.w.pool = 100_000_000n;
+    e.w.dispatchFails.add(0n);
+    assert.equal(e.w.exec("parkPending"), "success");
+    e.w.pool = 0n;
+    let failures = 1;
+    failStorage(e, (slot) => (failures-- > 0 ? viemErr(fault, slot) : undefined));
+    for (let i = 0; i < 20; i++) {
+      clock.t += MIN;
+      await k.poke();
+    }
+    assert.equal(parkWarns(posts).length, 1, fault.message);
+    assert.ok(!posts.some((p) => p.startsWith("OK queued Basejump payout #0 paid")), fault.message);
+  }
+});
+
+test("C1b own park; its receipt-block read and the next scan read both fail (-32603): the park alert still comes", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  // The receipt-block read and the next scan read each fail on every word (3 words per read).
+  let failures = 6;
+  failStorage(e, (slot) => (failures-- > 0 ? viemErr(NODE_FAULT, slot) : undefined));
+  for (let i = 0; i < 10; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(parkWarns(posts).length, 1);
+});
+
+test("P8 an upgrade while running is decided afresh: after V1 -> V2, a park by someone else is alerted", async () => {
+  const e = world();
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 2_000_000n;
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  await k.poke(); // pays #0 on V1
+  await k.poke();
+  assert.equal(e.w.head, 1n);
+  e.w.parkable = true; // the TC upgrades the proxy to V2
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(1n);
+  assert.equal(e.w.exec("parkPending"), "success"); // someone else parks #1
+  e.w.pool = 0n;
+  for (let i = 0; i < 5; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(parkWarns(posts).length, 1);
+  assert.match(parkWarns(posts)[0], /payout #1 /);
+});
+
+test("R1 a restarted process alerts each still-parked entry once from its startup scan (id 0)", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const A = keeperFor(e, clock);
+  for (let i = 0; i < 5; i++) await A.k.poke();
+  assert.equal(parkWarns(A.posts).length, 1);
+  const B = keeperFor(e, clock); // restart
+  for (let i = 0; i < 20; i++) {
+    clock.t += MIN;
+    await B.k.poke();
+  }
+  assert.equal(parkWarns(B.posts).length, 1);
+  assert.match(parkWarns(B.posts)[0], /^WARN queued Basejump payout #0 .*parkedTransfers\(0\) holds it.*; head then 3\.$/);
+});
+
+test("R9 a parked entry later paid by fulfillParked posts nothing (the parked row is never cleared)", async () => {
+  const e = world();
+  e.w.parkable = true;
+  for (let i = 0; i < 2; i++) e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const clock = { t: 0 };
+  const { k, posts } = keeperFor(e, clock);
+  for (let i = 0; i < 5; i++) await k.poke();
+  const n = posts.length;
+  assert.equal(parkWarns(posts).length, 1);
+  e.w.parked.delete(0n); // someone's fulfillParked(0) pays it
+  for (let i = 0; i < 20; i++) {
+    clock.t += MIN;
+    await k.poke();
+  }
+  assert.equal(posts.length, n);
+});
+
+test("R3 the keeper's own park is read back at its receipt's block", async () => {
+  const e = world();
+  e.w.parkable = true;
+  e.w.enqueue(2_000_000n);
+  e.w.pool = 100_000_000n;
+  e.w.dispatchFails.add(0n);
+  const { k } = keeperFor(e, { t: 0 });
+  await k.poke();
+  const rcptBlock = e.w.receipts.get(e.w.sends[0].hash)!.blockNumber;
+  e.w.block += 5n; // later blocks exist when the read is made
+  assert.deepEqual(e.w.parkedReads[0], { id: 0n, blockNumber: rcptBlock });
 });

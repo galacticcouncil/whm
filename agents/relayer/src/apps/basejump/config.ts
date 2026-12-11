@@ -14,7 +14,10 @@ export const RPC_HYDRATION = rpc("hydration", "https://hydration-rpc.n.dwellir.c
  * Cold-start floor; ignored once a safeSequence exists in Redis. The emitter counts fast-path
  * messages alone, from zero, so nothing below the floor is ever a payout to skip.
  */
-export const FROM_SEQUENCE = { [WORMHOLE.ethereum]: fromSeq("ethereum") };
+export const FROM_SEQUENCE = {
+  [WORMHOLE.ethereum]: fromSeq("ethereum"),
+  [WORMHOLE.base]: fromSeq("base"),
+};
 
 /**
  * Failures are transient by construction — a shortfall queues, a receiver the TC has not upgraded
@@ -62,6 +65,15 @@ export const QUEUED_PAYOUT_POLL_MS = positiveMs("QUEUED_PAYOUT_POLL_SECONDS", 60
  * is not being refilled, or the head can never be paid and is holding every later payout behind it.
  */
 export const QUEUED_PAYOUT_ALERT_MS = positiveMs("QUEUED_PAYOUT_ALERT_MINUTES", 30, 60_000);
+
+/**
+ * The parked-check stall alert's threshold, in whole minutes from 5 to 1440 (README alert table).
+ * The keeper reads parked entries at the finalized head, about 19 blocks (about 2 min) behind the
+ * latest, so a few minutes without progress is normal; 15 min without it means the finalized head
+ * or the entry cannot be read, and every park alert and all-clear behind it is held.
+ */
+export const QUEUED_PAYOUT_SCAN_STALL_MS =
+  boundedInt("QUEUED_PAYOUT_SCAN_STALL_MINUTES", 15, 5, 1440) * 60_000;
 
 /** How long a pass waits for its own `fulfillPending` receipt before leaving it to the next one. */
 export const QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS = 120_000;

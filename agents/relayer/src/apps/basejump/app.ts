@@ -16,13 +16,18 @@ import {
   QUEUED_PAYOUT_MAX_PER_RUN,
   QUEUED_PAYOUT_POLL_MS,
   QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS,
+  QUEUED_PAYOUT_SCAN_STALL_MS,
   RETRIES,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
   RPC_HYDRATION,
 } from "./config";
 import { createPayoutKeeper, landingsOf } from "./payouts";
-import { ROUTES, type BasejumpRoute } from "./routes";
+import { ROUTES as ALL_ROUTES, isDeployed, type BasejumpRoute } from "./routes";
+
+// A corridor whose migration has not run has no emitter to subscribe to. Skipped, loudly, rather
+// than refusing to start: refusing would also stop the corridors that are live.
+const ROUTES = ALL_ROUTES.filter(isDeployed);
 
 // `completeTransfer` is a thin alias over the inherited public `receiveMessage`; submitting the
 // latter keeps the shared Hydration helper. Errors declared so a revert is logged by name — the
@@ -31,6 +36,9 @@ const receiverAbi = parseAbi([
   "function receiveMessage(bytes vaa) external",
   "error NotAuthorizedEmitter()",
   "error LandingNotSet()",
+  "error SourceEmitterNotSet()",
+  "error UnexpectedEmitter(uint16 chain, bytes32 emitter)",
+  "error MessageAlreadyProcessed(uint64 sequence)",
   "error NotAuthorizedBridge()",
   "error AssetNotConfigured(address sourceAsset)",
   "error DispatchFailed()",
@@ -65,6 +73,9 @@ async function start(): Promise<void> {
   for (const route of ROUTES) {
     logger.info(`  ${route.source} ${route.sourceEmitter} -> ${route.receiver}`);
   }
+  for (const route of ALL_ROUTES.filter((r) => !isDeployed(r))) {
+    logger.warn(`  ${route.source} NOT RELAYED: addresses not filled in routes.ts`);
+  }
 
   // Queued payouts go through the app's send queue, so they never use a delivery's nonce. They do
   // compete with deliveries for the float; payouts.ts retries a call that loses that race.
@@ -77,6 +88,7 @@ async function start(): Promise<void> {
       alertAfterMs: QUEUED_PAYOUT_ALERT_MS,
       maxPerRun: QUEUED_PAYOUT_MAX_PER_RUN,
       receiptTimeoutMs: QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS,
+      scanStallAfterMs: QUEUED_PAYOUT_SCAN_STALL_MS,
       notify: (message) => notifyDiscord(alerting.discordWebhook, message),
     });
   });
