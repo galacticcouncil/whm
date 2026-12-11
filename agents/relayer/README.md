@@ -16,6 +16,43 @@ Redeems NTT transfers **into Hydration** from Ethereum, Base, Solana, and Sui. W
 deployed origin transceivers ([routes.ts](src/apps/ntt/routes.ts)) and submits each transfer VAA to
 that route's Hydration transceiver.
 
+### `ntt-base`
+
+A backstop that delivers NTT transfers **from Hydration to Base** — EURC only today
+([routes.ts](src/apps/ntt/routes.ts), `BASE_ROUTES`). The user's own claim or the Wormhole Executor
+normally delivers within minutes; this covers the transfers nobody delivers, such as one to an
+address that cannot send a transaction itself.
+
+- It acts on a VAA only once it is `NTT_BASE_GRACE_SECONDS` old (default 900), measured from the VAA
+  timestamp (the Hydration block time). A younger one is handed back to the engine, whose backoff
+  (2, 4, 8, 16, 30 min) makes the first real attempt about 30 min after the transfer at the default.
+- Then it reads the Base transceiver's `isVAAConsumed` and the manager's `isMessageExecuted`, skips a
+  transfer either marks done, simulates, and sends `receiveMessage`. A send whose receipt never came
+  is kept in memory (every hash sent for the transfer), and the retry looks at those hashes first: a
+  receipt for any of them is the outcome; while the node asked still knows one, nothing is read or
+  sent; when it knows none (dropped, or a node behind a load balancer that never saw it), the retry
+  reads and may send again. The queue holds its nonce until a send is known mined ([The nonce
+  lane](#the-nonce-lane)), so such a repeat goes out at the same nonce, or after that nonce was spent.
+- After a receipt, the manager's own event in that receipt is the verdict: `TransferRedeemed` is
+  delivered, `InboundTransferQueued` is queued, and a receipt with neither is retried. Every state
+  read is pinned to one block (the receipt's, or the node's current block before a send), so a
+  lagging node cannot answer part of a verdict with an older state.
+- A transfer the Base manager holds under its inbound rate limit is reported `queued` at warn, with a
+  Discord alert: someone must call `completeInboundQueuedTransfer` after the delay. The app does not.
+  A Discord post that fails (network error or HTTP 4xx/5xx) is logged at error with its status, body
+  and the undelivered line.
+- Every other refusal is retried (simulate only, so no gas), `InvalidVaa` included: a valid VAA reads
+  as invalid while Base waits for a guardian-set upgrade. A transfer still undelivered after the last
+  of 50 attempts (about 23 h) raises an alert.
+
+Its own process and Base wallet (`PRIVKEY_BASE`, a value different from `psm-base`'s). Same queue as
+every app: it warns, and alerts `DISCORD_WEBHOOK_URL` when set, below `GAS_WARN_MULTIPLIER` times the
+cost of 1,000,000 gas, and exits — this container only — below that cost once. A delivery uses about
+340,000 gas. `FROM_SEQ_HYDRATION` is required. `NTT_BASE_GRACE_SECONDS` must be a whole number from 0
+to 86400, or the process refuses to start. Unit tests: `pnpm --filter @whm/relayer test`
+([src/apps/ntt/outbound.test.ts](src/apps/ntt/outbound.test.ts)). Check on a Base fork:
+[scripts/verify-ntt-base.ts](scripts/verify-ntt-base.ts).
+
 ### `ntt-near`
 
 Completes UTXO withdrawals **from Hydration on NEAR** ([withdraw](../../docs/near-utxo/withdraw/spec.md)).
@@ -202,10 +239,15 @@ PSM transaction, deliveries included, carries a 20% gas margin: both contracts w
   sweep of twenty older ids per tick for one a reorg revived. Flushes, oldest first, what fits the
   bucket's headroom and the inbound allowance read once per tick, up to five per tick, each waiting
   for its receipt.
-- **One keeper transaction in flight.** The next is sent only once it has mined; one unmined for
-  10 minutes is alerted, since an unmined transaction holds back the wallet's whole nonce lane. Once
-  its nonce is spent with no receipt for its hash, it was replaced (the usual fix for a stuck
-  transaction), and the keeper goes on.
+- **One keeper transaction in flight.** A keeper send goes through the wallet's nonce lane (below)
+  and its outcome is the lane's receipt, so the next is sent only once it has mined, and one that
+  does not mine is alerted by the lane. An outcome the lane could not observe fails the tick, and the
+  next tick simulates again. As a defensive case, the keeper carries a transaction itself when the
+  lane resolves without a receipt after a send (a repeat send simulated as done or dead). With
+  today's vault and facilitator none of the drain or flush revert names is done or dead, so this
+  does not arise: a repeat send rejects with its revert, the lane keeps the nonce held, and the next
+  tick simulates again. A carried transaction unmined for 10 minutes is alerted; once its nonce is
+  spent with no receipt for its hash, it was replaced, and the keeper goes on.
 - **Watchers.** psm-base: the vault's pause flags, the Base Wormhole message fee (non-zero breaks
   every fee-cap return), the reserve against principal + owed + unpayable (read at one block, alerted
   on the second short tick in a row), the books (principal
@@ -246,8 +288,8 @@ caps are constants in each app's `config.ts` and `routes.ts`.
 | `RPC_HYDRATION`       | Hydration EVM RPC (chain `222222`); `psm-base` reads the books over it | `https://hydration-rpc.n.dwellir.com` |
 | `RPC_ETHEREUM`        | Ethereum RPC (`intent`, `intent-v2` only)         | `https://eth.llamarpc.com`            |
 | `RPC_ROBINHOOD`       | Robinhood Chain RPC (`oracle-robinhood` only)     | `https://rpc.mainnet.chain.robinhood.com` |
-| `RPC_BASE`            | Base RPC (`psm-base` only); must serve `eth_getLogs`, which `mainnet.base.org` refuses | Required (`psm-base`) |
-| `PRIVKEY_BASE`        | Base signing key (`psm-base` only)                | Required                              |
+| `RPC_BASE`            | Base RPC (`psm-base`, `ntt-base`); `psm-base` needs one that serves `eth_getLogs`, which `mainnet.base.org` refuses | Required (`psm-base`); `ntt-base`: `https://mainnet.base.org` |
+| `PRIVKEY_BASE`        | Base signing key (`psm-base`, `ntt-base`; differ) | Required                              |
 | `RPC_NEAR`            | NEAR RPC (`ntt-near` only)                        | `https://free.rpc.fastnear.com`       |
 | `NEAR_ACCOUNT_ID`     | NEAR signing account (`ntt-near` only)            | Required                              |
 | `NEAR_PRIVKEY`        | Its `ed25519:` secret key (`ntt-near` only)       | Required                              |
@@ -259,11 +301,12 @@ caps are constants in each app's `config.ts` and `routes.ts`.
 | `REDIS_HOST`          | Redis host                                        | `localhost`                           |
 | `REDIS_PORT`          | Redis port                                        | `6379`                                |
 | `WORMHOLE_API_KEY`    | Wormholescan API key (raises rate limit)          | optional                              |
-| `DISCORD_WEBHOOK_URL` | Gas alerts, Basejump queued payouts, and PSM keeper, watcher and parked-delivery alerts | Required (https) for psm, optional elsewhere |
+| `DISCORD_WEBHOOK_URL` | Gas and held-nonce alerts, Basejump queued payouts, and PSM keeper, watcher and parked-delivery alerts | Required (https) for psm, optional elsewhere |
 | `QUEUED_PAYOUT_POLL_SECONDS` | How often `basejump` checks the landing's queue | `60`                           |
 | `QUEUED_PAYOUT_ALERT_MINUTES` | Alert once when a queued payout waits longer, at the head or in the backlog (`basejump`) | `30` |
 | `QUEUED_PAYOUT_MAX_PER_RUN` | Most payouts one keeper run sends before the next poll (`basejump`) | `10`                    |
 | `GAS_WARN_MULTIPLIER` | Warn below this multiple of one submission's cost | `50`                                  |
+| `NTT_BASE_GRACE_SECONDS` | Backstop delay before `ntt-base` acts on a VAA (0-86400 s) | `900`                      |
 | `FROM_SEQ_<CHAIN>`    | Cold-start floor per chain — **see below**        | `0`                                   |
 | `LOG_LEVEL`           | winston level                                     | `info`                                |
 | `APP_NAME`            | Engine namespace override — **see below**         | per-app                               |
@@ -282,7 +325,12 @@ pnpm --filter @whm/relayer mainnet-spy
 
 ## Verification
 
-There is no test suite. Five scripts run offline against a mocked JSON-RPC transport, need no secrets,
+The type check is `tsc -p agents/relayer --noEmit` from the repo root; it covers `src/`, not `scripts/`. `pnpm --filter @whm/relayer test`
+runs the unit tests (`src/**/*.test.ts`, node:test through the root's tsx; no RPC, no Redis). So far
+they cover the submission queue's nonce lane (`src/engine/queue.test.ts`, `src/engine/queue.split.test.ts`)
+and the `ntt-base` delivery (`src/apps/ntt/outbound.test.ts`).
+
+Five scripts also run offline against a mocked JSON-RPC transport, need no secrets,
 and exit non-zero on a failed check:
 
 ```bash
@@ -303,12 +351,23 @@ builds them with forge into a temporary directory (a few seconds), walks the cal
 custom error a delivery can raise, and compares that set, and each signature, with `receiverAbi`. It takes the path to a `contracts` directory (or
 `PSM_CONTRACTS_DIR`), needs Foundry and the contracts' installed dependencies, and exits 1 rather than
 skip without them.
-The type check is `tsc -p agents/relayer --noEmit` from the repo root; it covers `src/`, not `scripts/`.
+
+### The nonce lane
+
+Each process has one wallet and one submission queue (`src/engine/queue.ts`). The queue holds a nonce
+until a transaction at that nonce is known to have mined, then hands the task its receipt; only then does
+the next task get the next nonce. A wait without a receipt (180 s per round) re-reads the wallet's nonce:
+mined past it means the nonce is spent (this task's receipt, or a reject when another transaction took
+it); pending means keep waiting; neither means the send was dropped, and it is sent again at the same
+nonce. A send at the held nonce that a node refuses without a revert (already known, underpriced, any
+other wording, an RPC error) keeps the lane held too, so no later message is handed an occupied nonce.
+One transaction in flight per wallet, and a send that never mines and never leaves every mempool holds
+the lane (later messages wait, unsent), with a Discord alert once per task waiting on it.
 
 ## Production
 
 ```bash
-pnpm --filter @whm/relayer build        # → dist/{ntt,ntt-near,oracle,oracle-robinhood,intent,basejump,psm-hydration,psm-base}/app.js
+pnpm --filter @whm/relayer build        # → dist/{ntt,ntt-base,ntt-near,oracle,oracle-robinhood,intent,basejump,psm-hydration,psm-base}/app.js
 pnpm --filter @whm/relayer start:oracle
 pnpm --filter @whm/relayer docker:up
 ```
@@ -340,7 +399,7 @@ safe sequence  {name}:missedVaasV3:safeSequence:{chain}:{emitter}
 
 Renaming orphans that state. The missed-VAA worker then falls back to the `FROM_SEQUENCE` floors and
 rescans — replaying a backlog, or silently skipping everything before the floor. Each app's
-`config.ts` carries the name already in Redis (`hydration-ntt-relayer`, `oracle-relayer`,
+`config.ts` carries the name already in Redis (`hydration-ntt-relayer`, `ntt-base-relayer`, `oracle-relayer`,
 `intent-relayer`, `basejump-relayer`, `psm-hydration-relayer`, `psm-base-relayer`); `APP_NAME`
 overrides it, which is only for running a second deployment beside the live one. Do not rename to
 tidy up.

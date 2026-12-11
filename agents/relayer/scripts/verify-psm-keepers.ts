@@ -108,6 +108,10 @@ interface Mock {
   failNonce: boolean;
   /** When set, eth_getTransactionReceipt fails with an RPC error (not "not found"). */
   receiptError: boolean;
+  /** When set, the next sent transaction mines and reverts (receipt status 0x0). */
+  revertNext: boolean;
+  /** Hashes whose receipt says reverted. */
+  reverted: Set<Hex>;
   methods: string[];
   /** Every eth_call: target, selector, and the block it was asked at. */
   callLog: { to: string; selector: string; block: unknown }[];
@@ -134,6 +138,8 @@ function newMock(chainId: number): Mock {
     failBalance: false,
     failNonce: false,
     receiptError: false,
+    revertNext: false,
+    reverted: new Set(),
     methods: [],
     callLog: [],
     logRanges: [],
@@ -227,6 +233,8 @@ function answer(req: { id: number; method: string; params?: unknown[] }) {
       mock.rawTxs.push(raw);
       const hash = keccak256(raw);
       if (!mock.withhold) mock.mined.set(hash, mock.nextLogs);
+      if (mock.revertNext) mock.reverted.add(hash);
+      mock.revertNext = false;
       mock.nextLogs = [];
       mock.nonce += 1;
       return rpc(id, hash);
@@ -254,7 +262,7 @@ function answer(req: { id: number; method: string; params?: unknown[] }) {
           removed: false,
         })),
         logsBloom: `0x${"00".repeat(256)}`,
-        status: "0x1",
+        status: mock.reverted.has(hash) ? "0x0" : "0x1",
         to: `0x${"22".repeat(20)}`,
         transactionHash: hash,
         transactionIndex: "0x0",
@@ -333,10 +341,19 @@ function captureAlerts(): Alerts {
   };
 }
 
-async function keeperCtx(chain: Chain, opts: { enabled?: boolean; now?: () => number } = {}) {
+async function keeperCtx(
+  chain: Chain,
+  opts: { enabled?: boolean; now?: () => number; receiptTimeoutMs?: number; roundDelayMs?: number } = {},
+) {
   mock = newMock(chain.id);
   const clients = clientsFor(chain);
-  const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n });
+  const queue = createQueue({
+    publicClient: clients.publicClient,
+    account: clients.account,
+    warnMultiplier: 1n,
+    receiptTimeoutMs: opts.receiptTimeoutMs,
+    roundDelayMs: opts.roundDelayMs,
+  });
   await queue.init();
   const alerts = captureAlerts();
   const ctx: KeeperCtx = {
@@ -451,20 +468,81 @@ async function drainChecks() {
     record(alerts.raised.length === 0, "drain: a clean drain raises no alert", alerts.raised);
   }
   {
+    // The send mined, but its receipt cannot be read: the queue's nonce lane sees the nonce spent with
+    // no receipt of this task's, an outcome it did not observe, and rejects. The tick fails; nothing
+    // is reported as done and nothing is carried. Run through the keeper loop: the loop goes on, the
+    // next tick simulates again, and one failed tick raises no alert. The lane's receipt wait is cut
+    // from 180 s to 1 s: the mock's receipt backend never answers, and the check is about what follows.
+    const { ctx, alerts } = await keeperCtx(base, { receiptTimeoutMs: 1_000, roundDelayMs: 1 });
+    vault(payableVault());
+    const state: DrainState = {};
+    const results: string[] = [];
+    let stop = () => {};
+    const twoTicks = new Promise<void>((resolve) => {
+      stop = keeperLoop("psm-base", ctx.alerter, "drain", 5, async () => {
+        mock.receiptError = results.length === 0;
+        try {
+          const out = await drainTick(ctx, VAULT, state);
+          results.push(`ok:${out.kind}`);
+        } catch (e) {
+          results.push(`rejected:${(e as Error).message}`);
+          throw e;
+        } finally {
+          mock.receiptError = false;
+          if (results.length >= 2) resolve();
+        }
+      });
+    });
+    await within(10_000, twoTicks);
+    stop();
+    record(
+      results[0]?.startsWith("rejected:") === true && results[0].includes("no receipt for this task's") &&
+        state.inflight === undefined,
+      "drain: a send whose outcome the queue could not observe rejects the tick: nothing reported as done, nothing carried",
+      { results, inflight: state.inflight },
+    );
+    record(
+      results[1] === "ok:sent" && mock.rawTxs.length === 2 && state.inflight === undefined &&
+        !alerts.keys().some((k) => k.startsWith("psm:loop:")),
+      "drain: the loop goes on after it: the next tick simulates again and sends, and one failed tick raises no alert",
+      { results, sent: mock.rawTxs.length, keys: alerts.keys() },
+    );
+  }
+  {
+    // The lane's receipt is the outcome: a drain that simulated clean and then reverted on chain is
+    // not reported as sent or paid; the tick fails and the next one simulates again.
+    const { ctx, alerts } = await keeperCtx(base);
+    vault(payableVault());
+    mock.nextLogs = [vaultLog("Claimed", { recipient: ALICE, amount: 1n })];
+    mock.revertNext = true;
+    const state: DrainState = {};
+    const out = await drainTick(ctx, VAULT, state).then((o) => o, (e: Error) => e.message);
+    record(
+      typeof out === "string" && out.includes("reverted on chain") && mock.rawTxs.length === 1 &&
+        state.inflight === undefined && alerts.raised.length === 0,
+      "drain: a drain that mines and reverts fails the tick: not reported as sent or paid, nothing carried",
+      out,
+    );
+  }
+  {
+    // The one case the keeper still carries a transaction: the lane resolves undefined after a send,
+    // when a repeat send at the same nonce simulated as done (engine/queue.ts). A queue stub plays that
+    // resolve; the send itself is real.
     const { ctx } = await keeperCtx(base);
     vault(payableVault());
-    mock.receiptError = true;
+    ctx.queue = {
+      add: async (task) => {
+        await task.submit(0);
+        return undefined;
+      },
+    };
     const state: DrainState = {};
     const out = await drainTick(ctx, VAULT, state);
     record(
       out.kind === "sent" && mock.rawTxs.length === 1 && state.inflight?.hash === keccak256(mock.rawTxs[0]),
-      "drain: a receipt wait that fails after the broadcast leaves the transaction in flight, not forgotten",
+      "drain: a send the queue resolves without a receipt (a repeat simulated as done) is carried in flight",
       { out, inflight: state.inflight },
     );
-    mock.receiptError = false;
-    mock.mined.set(state.inflight!.hash, []);
-    const next = await drainTick(ctx, VAULT, state);
-    record(state.inflight === undefined && next.kind === "sent" && mock.rawTxs.length === 2, "drain: once it is seen mined, the next tick goes on", next);
   }
   {
     const { ctx } = await keeperCtx(base);
@@ -1543,6 +1621,8 @@ async function plumbingChecks() {
       // 1000 submissions' worth to warn below: the mock's 1 ETH is under it.
       const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, discordWebhook: WEBHOOK, warnMultiplier: 1_000n });
       await queue.init();
+      // The nonce lane resolves a task once its receipt is seen, so the fixed hash is mined in the mock.
+      mock.mined.set(`0x${"03".repeat(32)}`, []);
       await within(5_000, queue.add({ label: "t", logger, submit: async () => `0x${"03".repeat(32)}` }));
       await settle(50);
       return posts.length;
@@ -1562,7 +1642,11 @@ async function plumbingChecks() {
     process.on("unhandledRejection", onUnhandled);
     mock = newMock(base.id);
     const clients = clientsFor(base);
-    const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n });
+    // roundDelayMs 1: the lane pauses between rounds (5 s by default) before it judges t3's refused
+    // send, longer than the 5 s the check allows. The fixed hashes are mined in the mock, as above.
+    const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n, roundDelayMs: 1 });
+    mock.mined.set(`0x${"01".repeat(32)}`, []);
+    mock.mined.set(`0x${"02".repeat(32)}`, []);
     await queue.init();
     mock.failBalance = true;
     await within(5_000, queue.add({ label: "t1", logger, submit: async () => `0x${"01".repeat(32)}` }));
