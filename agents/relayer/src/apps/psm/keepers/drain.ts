@@ -4,16 +4,11 @@ import { revertName } from "../../../engine/revert";
 
 import { vaultKeeperAbi } from "../abi";
 import { DRAIN_GAS_BASE, DRAIN_GAS_PER_ENTRY, DRAIN_MAX_ENTRIES, LIQUIDITY_STALL_MS } from "../config";
-import { checkInflight, isRevert, sendAndWait, usdc, type Inflight, type KeeperCtx } from "./common";
+import { isRevert, sendAndWait, usdc, type KeeperCtx } from "./common";
 
 const UNLIMITED = (1n << 256n) - 1n;
 
-export interface DrainState {
-  inflight?: Inflight;
-}
-
 export type DrainOutcome =
-  | { kind: "inflight" }
   | { kind: "paused" }
   | { kind: "empty" }
   | { kind: "held"; index: bigint; reason: string }
@@ -31,19 +26,9 @@ type Read = <T>(functionName: string, args?: readonly unknown[]) => Promise<T>;
  * (`RecipientUnpayable`) is drained like any other: `drain` retires it into `unpayable`, which
  * `claimUnpayable` pays once Circle clears the address, and every retirement is alerted.
  */
-export async function drainTick(ctx: KeeperCtx, vault: Address, state: DrainState): Promise<DrainOutcome> {
+export async function drainTick(ctx: KeeperCtx, vault: Address): Promise<DrainOutcome> {
   const read: Read = (functionName, args = []) =>
     ctx.clients.publicClient.readContract({ address: vault, abi: vaultKeeperAbi, functionName, args } as never) as never;
-
-  if (state.inflight) {
-    const status = await checkInflight(ctx, state.inflight);
-    if (status.kind === "pending") return { kind: "inflight" };
-    state.inflight = undefined;
-    if (status.kind === "mined") {
-      if (status.receipt.status === "success") report(ctx, vault, status.receipt);
-      else ctx.log.warn(`psm drain: ${status.receipt.transactionHash} reverted on chain`);
-    }
-  }
 
   if (await read<boolean>("claimsPaused")) return { kind: "paused" };
   const [recipient, amount] = await read<readonly [Address, bigint]>("queueHeadEntry");
@@ -84,7 +69,6 @@ export async function drainTick(ctx: KeeperCtx, vault: Address, state: DrainStat
       if (reason === "ClaimsPaused") return { kind: "paused" };
       continue;
     }
-    if (sent.inflight) state.inflight = sent.inflight;
     ctx.alerter.clear("psm:drain-reverting");
     ctx.alerter.clear("psm:payout-closed");
     return { kind: "sent", hash: sent.hash, maxEntries, ...(sent.receipt ? report(ctx, vault, sent.receipt) : {}) };

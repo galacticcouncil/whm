@@ -107,9 +107,6 @@ export const FLUSH_MAX_PER_TICK = 5;
 /** An unchanged alert repeats at most this often. */
 export const ALERT_REPEAT_MS = 60 * 60_000;
 
-/** A keeper transaction unmined for this long means the wallet's nonce lane may be stuck. */
-export const KEEPER_TX_STUCK_MS = 10 * 60_000;
-
 /** A head held by the reserve's liquidity this long is reported. */
 export const LIQUIDITY_STALL_MS = 60 * 60_000;
 

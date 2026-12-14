@@ -12,7 +12,7 @@ import { facilitatorKeeperAbi } from "../abi";
 import { FLUSH_FROM_ID, KEEPER_ENABLED, KEEPER_INTERVAL_MS } from "../config";
 import type { PsmRoute } from "../routes";
 import type { KeeperCtx } from "./common";
-import { drainTick, type DrainState } from "./drain";
+import { drainTick } from "./drain";
 import { flushState, flushTick, type FlushState, type FlushTarget } from "./flush";
 import { baseWatch, baseWatchTick, hydrationWatch, hydrationWatchTick } from "./watch";
 
@@ -88,9 +88,8 @@ export function startKeepers(destinationChain: ChainId, deps: KeeperDeps): void 
 
   if (destinationChain === WORMHOLE.base) {
     const vault = route.destinationContract;
-    const drain: DrainState = {};
     loop("drain", async () => {
-      const outcome = await drainTick(ctx, vault, drain);
+      const outcome = await drainTick(ctx, vault);
       if (outcome.kind === "sent") logger.info(`psm drain: sent ${outcome.hash ?? "nothing"}`);
     });
 

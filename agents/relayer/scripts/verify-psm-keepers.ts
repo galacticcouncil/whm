@@ -41,14 +41,13 @@ import type { PsmRoute } from "../src/apps/psm/routes";
 import {
   BOOKS_STALL_MS,
   FLUSH_MAX_PER_TICK,
-  KEEPER_TX_STUCK_MS,
   LIQUIDITY_STALL_MS,
   LOG_OVERLAP_BLOCKS,
   psmWebhook,
   rpcBase,
 } from "../src/apps/psm/config";
 import type { KeeperCtx } from "../src/apps/psm/keepers/common";
-import { drainTick, type DrainState } from "../src/apps/psm/keepers/drain";
+import { drainTick } from "../src/apps/psm/keepers/drain";
 import { flushState, flushTick, type FlushTarget } from "../src/apps/psm/keepers/flush";
 import { keeperLoop } from "../src/apps/psm/keepers/index";
 import { baseWatch, baseWatchTick, hydrationWatch, hydrationWatchTick } from "../src/apps/psm/keepers/watch";
@@ -336,7 +335,7 @@ function captureAlerts(): Alerts {
 async function keeperCtx(chain: Chain, opts: { enabled?: boolean; now?: () => number } = {}) {
   mock = newMock(chain.id);
   const clients = clientsFor(chain);
-  const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n });
+  const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n, receiptTimeoutMs: 1_000 });
   await queue.init();
   const alerts = captureAlerts();
   const ctx: KeeperCtx = {
@@ -419,13 +418,13 @@ async function drainChecks() {
   {
     const { ctx } = await keeperCtx(base);
     vault(payableVault({ claimsPaused: true }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(out.kind === "paused" && mock.rawTxs.length === 0, "drain: claims paused → nothing sent", out);
   }
   {
     const { ctx } = await keeperCtx(base);
     vault(payableVault({ head: ["0x0000000000000000000000000000000000000000", 0n] }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(out.kind === "empty" && mock.rawTxs.length === 0, "drain: empty queue → nothing sent", out);
   }
   {
@@ -435,7 +434,7 @@ async function drainChecks() {
       vaultLog("Claimed", { recipient: ALICE, amount: 99_950_000n }),
       vaultLog("Claimed", { recipient: BOB, amount: 49_975_000n }),
     ];
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     const calls = sentCalls(vaultKeeperAbi);
     record(
       out.kind === "sent" && out.maxEntries === 10n && out.settled === 2 && out.paid === 149_925_000n,
@@ -454,17 +453,16 @@ async function drainChecks() {
     const { ctx } = await keeperCtx(base);
     vault(payableVault());
     mock.receiptError = true;
-    const state: DrainState = {};
-    const out = await drainTick(ctx, VAULT, state);
-    record(
-      out.kind === "sent" && mock.rawTxs.length === 1 && state.inflight?.hash === keccak256(mock.rawTxs[0]),
-      "drain: a receipt wait that fails after the broadcast leaves the transaction in flight, not forgotten",
-      { out, inflight: state.inflight },
+    const out = await drainTick(ctx, VAULT).then(
+      () => "resolved",
+      () => "rejected",
     );
     mock.receiptError = false;
-    mock.mined.set(state.inflight!.hash, []);
-    const next = await drainTick(ctx, VAULT, state);
-    record(state.inflight === undefined && next.kind === "sent" && mock.rawTxs.length === 2, "drain: once it is seen mined, the next tick goes on", next);
+    record(
+      out === "rejected" && mock.rawTxs.length === 1,
+      "drain: a receipt that cannot be read after the broadcast rejects the tick, with one send",
+      { out, sends: mock.rawTxs.length },
+    );
   }
   {
     const { ctx } = await keeperCtx(base);
@@ -473,14 +471,14 @@ async function drainChecks() {
     on(VAULT, vaultKeeperAbi, "claim", (_args, f) => {
       from = f;
     });
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     record(from?.toLowerCase() === ALICE.toLowerCase(), "drain: claim() is simulated from the head's own address", from);
   }
   {
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault({ claim: vErr("RecipientUnpayable", [ALICE]) }));
     mock.nextLogs = [vaultLog("CreditUnpayable", { index: 7n, recipient: ALICE, amount: 99_950_000n })];
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "sent" && out.retired === 1 && mock.rawTxs.length === 1,
       "drain: blacklisted head (RecipientUnpayable) is drained, the retirement counted",
@@ -495,7 +493,7 @@ async function drainChecks() {
   {
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault({ claim: vErr("InsufficientLiquidity", [100_000_000n, 5_000_000n]) }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(out.kind === "held" && out.reason === "InsufficientLiquidity" && mock.rawTxs.length === 0, "drain: head held by liquidity → nothing sent", out);
     record(alerts.raised.length === 0, "drain: a fresh liquidity hold raises no alert", alerts.raised);
   }
@@ -503,7 +501,7 @@ async function drainChecks() {
     const old = BigInt(Math.floor((Date.now() - LIQUIDITY_STALL_MS - 60_000) / 1000));
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault({ headSince: old, claim: vErr("InsufficientLiquidity", [100_000_000n, 5_000_000n]) }));
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     record(alerts.keys().includes("psm:head-liquidity:7"), "drain: a liquidity hold past LIQUIDITY_STALL_MS is alerted", alerts.keys());
   }
   {
@@ -516,7 +514,7 @@ async function drainChecks() {
     );
     let threw: unknown;
     try {
-      await drainTick(ctx, VAULT, {});
+      await drainTick(ctx, VAULT);
     } catch (e) {
       threw = e;
     }
@@ -530,7 +528,7 @@ async function drainChecks() {
         claim: vErr("InsufficientPayoutAllowance", [20_000_000_000n, 10_000_000_000n]),
       }),
     );
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     record(alerts.keys().includes("psm:head-above-capacity:7"), "drain: head above the payout capacity → 'never payable' alert", alerts.keys());
   }
   {
@@ -541,13 +539,13 @@ async function drainChecks() {
         limits: [10_000_000_000n, DAY, 10_000_000_000n, 10_000_000_000n, DAY, 40_000_000n],
       }),
     );
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(out.kind === "held" && alerts.raised.length === 0 && mock.rawTxs.length === 0, "drain: head waiting on the allowance → held, no alert", out);
   }
   {
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault({ claim: vErr("PayoutFailed", [ALICE]) }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "held" && alerts.keys().includes("psm:head-unpayable:7") && mock.rawTxs.length === 0,
       "drain: PayoutFailed on claim → alerted, nothing sent",
@@ -561,7 +559,7 @@ async function drainChecks() {
         drain: (n) => (n === 10n ? revert(vaultKeeperAbi, "PayoutFailed", [BOB]) : 100_000_000n),
       }),
     );
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     const calls = sentCalls(vaultKeeperAbi);
     record(
       out.kind === "sent" && out.maxEntries === 1n && calls.length === 1 && calls[0].args[0] === 1n,
@@ -574,7 +572,7 @@ async function drainChecks() {
     const { ctx, alerts, queue } = await keeperCtx(base);
     const nonceBefore = queue.nonce;
     vault(payableVault({ drain: () => revert(vaultKeeperAbi, "PayoutFailed", [BOB]) }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "reverting" && out.reason === "PayoutFailed" && mock.rawTxs.length === 0 && alerts.keys().includes("psm:drain-reverting"),
       "drain: drain(10) and drain(1) both reverting → alerted, nothing sent",
@@ -585,7 +583,7 @@ async function drainChecks() {
   {
     const { ctx, alerts } = await keeperCtx(base, { enabled: false });
     vault(payableVault({ claim: vErr("RecipientUnpayable", [ALICE]) }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "disabled" && mock.rawTxs.length === 0 && alerts.keys().includes("psm:head-blacklisted:7"),
       "drain: PSM_KEEPER=off → nothing sent, alerts still raised",
@@ -593,76 +591,10 @@ async function drainChecks() {
     );
   }
   {
-    const t0 = Date.now();
-    let now = t0;
-    const { ctx, alerts } = await keeperCtx(base, { now: () => now });
-    vault(payableVault());
-    const state: DrainState = { inflight: { hash: `0x${"77".repeat(32)}`, nonce: 0, label: "drain(10)", sentAt: t0 } };
-    const first = await drainTick(ctx, VAULT, state);
-    now = t0 + KEEPER_TX_STUCK_MS + 1_000;
-    const second = await drainTick(ctx, VAULT, state);
-    record(
-      first.kind === "inflight" && second.kind === "inflight" && mock.rawTxs.length === 0,
-      "drain: an unmined keeper transaction blocks further sends",
-      { first, second },
-    );
-    record(
-      alerts.keys().filter((k) => k.startsWith("psm:keeper-stuck:")).length === 1,
-      "drain: past KEEPER_TX_STUCK_MS the stuck transaction is alerted, once",
-      alerts.keys(),
-    );
-    mock.mined.set(state.inflight!.hash, [vaultLog("Claimed", { recipient: ALICE, amount: 1n })]);
-    const third = await drainTick(ctx, VAULT, state);
-    record(third.kind === "sent" && state.inflight === undefined, "drain: once it mines, the keeper clears it and goes on", third);
-  }
-  {
-    const { ctx } = await keeperCtx(base);
-    vault(payableVault());
-    mock.withhold = true;
-    const state: DrainState = {};
-    // A receipt that never arrives: drive the in-flight path rather than wait out the timeout.
-    const hash = `0x${"88".repeat(32)}` as Hex;
-    state.inflight = { hash, nonce: 0, label: "drain(10)", sentAt: Date.now() };
-    const out = await drainTick(ctx, VAULT, state);
-    record(out.kind === "inflight" && state.inflight?.hash === hash, "drain: in flight is carried across ticks", out);
-  }
-  {
-    const t0 = Date.now();
-    const { ctx, alerts } = await keeperCtx(base, { now: () => t0 + KEEPER_TX_STUCK_MS + 1_000 });
-    vault(payableVault());
-    const state: DrainState = { inflight: { hash: `0x${"99".repeat(32)}`, nonce: 0, label: "drain(10)", sentAt: t0 } };
-    const stuck = await drainTick(ctx, VAULT, state);
-    mock.nonce = 1; // nonce 0 mined, as another transaction
-    const out = await drainTick(ctx, VAULT, state);
-    record(
-      stuck.kind === "inflight" && alerts.keys().some((k) => k.startsWith("psm:keeper-stuck:")) &&
-        out.kind === "sent" && mock.rawTxs.length === 1 && state.inflight === undefined,
-      "drain: an in-flight transaction whose nonce another took is dropped, and the keeper drains again at once",
-      { stuck, out },
-    );
-  }
-  {
-    const { ctx, alerts } = await keeperCtx(base);
-    vault(payableVault());
-    const hash = `0x${"aa".repeat(32)}` as Hex;
-    const state: DrainState = { inflight: { hash, nonce: 0, label: "drain(10)", sentAt: Date.now() } };
-    mock.nonce = 1;
-    mock.onNonceRead = () => {
-      mock.onNonceRead = undefined;
-      mock.mined.set(hash, [vaultLog("CreditUnpayable", { index: 3n, recipient: ALICE, amount: 5n })]);
-    };
-    const out = await drainTick(ctx, VAULT, state);
-    record(
-      out.kind === "sent" && alerts.keys().includes("psm:retired:3"),
-      "drain: a transaction mined between the receipt read and the nonce read is counted as mined, not replaced",
-      { out, keys: alerts.keys() },
-    );
-  }
-  {
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault());
     fault(VAULT, vaultKeeperAbi, "claim", { code: -32603, message: "Internal error" });
-    const out = await drainTick(ctx, VAULT, {}).then(
+    const out = await drainTick(ctx, VAULT).then(
       (o) => o,
       (e: Error) => e,
     );
@@ -680,7 +612,7 @@ async function drainChecks() {
       message: "VM Exception while processing transaction: revert",
       data: encodeErrorResult({ abi: vaultKeeperAbi, errorName: "InsufficientLiquidity", args: [1n, 0n] } as never),
     });
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "held" && out.reason === "InsufficientLiquidity",
       "drain: a -32603 carrying revert bytes, as Hydration's node sends a revert, is a named revert",
@@ -690,7 +622,7 @@ async function drainChecks() {
   {
     const { ctx, alerts } = await keeperCtx(base);
     vault(payableVault({ drain: () => revert(vaultKeeperAbi, "ClaimsPaused") }));
-    const out = await drainTick(ctx, VAULT, {});
+    const out = await drainTick(ctx, VAULT);
     record(
       out.kind === "paused" && mock.rawTxs.length === 0 && !alerts.keys().includes("psm:drain-reverting"),
       "drain: claims paused between the head check and the send reads as paused, not as a reverting drain",
@@ -706,11 +638,11 @@ async function drainChecks() {
       limits: [10_000_000_000n, DAY, 10_000_000_000n, 0n, DAY, 0n],
     });
     vault(v);
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     v.limits = [10_000_000_000n, DAY, 10_000_000_000n, 10_000_000_000n, DAY, 0n];
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     v.limits = [10_000_000_000n, DAY, 10_000_000_000n, 0n, DAY, 0n];
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     await new Promise((r) => setTimeout(r, 5));
     const closed = posts.filter((m) => m.includes("payout limit is closed")).length;
     record(closed === 2, "drain: a payout limit closed, reopened and closed again within the hour is alerted twice", closed);
@@ -721,11 +653,11 @@ async function drainChecks() {
     ctx.alerter = createAlerter({ repeatMs: 3_600_000, post: async (_w, m) => (posts.push(m), true), log: { warn: () => logger } as never });
     let failing = true;
     vault(payableVault({ drain: () => (failing ? revert(vaultKeeperAbi, "PayoutFailed", [ALICE]) : 100_000_000n) }));
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     failing = false;
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     failing = true;
-    await drainTick(ctx, VAULT, {});
+    await drainTick(ctx, VAULT);
     await new Promise((r) => setTimeout(r, 5));
     const reverting = posts.filter((m) => m.includes("drain(1) revert")).length;
     record(reverting === 2, "drain: a drain that reverts, recovers and reverts again within the hour is alerted twice", reverting);
@@ -932,20 +864,6 @@ async function flushChecks() {
       out.kind === "scanned" && out.flushed.includes(500n),
       "flush: a known live id far from the frontier and the sweep is re-read and flushed every tick",
       out,
-    );
-  }
-  {
-    const { ctx } = await keeperCtx(hydration);
-    facilitator({ mintPaused: false, entries: [100n], bucket: roomy, inbound: UNLIMITED, flush: () => {} });
-    const state = flushState(TARGET);
-    state.inflight = { hash: `0x${"bb".repeat(32)}`, nonce: 0, label: "flushPendingMint(0)", sentAt: Date.now() };
-    const held = await flushTick(ctx, TARGET, state);
-    mock.nonce = 1; // nonce 0 mined, as another transaction
-    const out = await flushTick(ctx, TARGET, state);
-    record(
-      held.kind === "inflight" && out.kind === "scanned" && ids(flushedIds()) === "0" && state.inflight === undefined,
-      "flush: an in-flight flush whose nonce another took is dropped, and the keeper flushes again",
-      { held, out },
     );
   }
   {
@@ -1543,7 +1461,7 @@ async function plumbingChecks() {
       // 1000 submissions' worth to warn below: the mock's 1 ETH is under it.
       const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, discordWebhook: WEBHOOK, warnMultiplier: 1_000n });
       await queue.init();
-      await within(5_000, queue.add({ label: "t", logger, submit: async () => `0x${"03".repeat(32)}` }));
+      await within(5_000, queue.add({ label: "t", logger, submit: minedSend("03") }));
       await settle(50);
       return posts.length;
     };
@@ -1565,11 +1483,11 @@ async function plumbingChecks() {
     const queue = createQueue({ publicClient: clients.publicClient, account: clients.account, warnMultiplier: 1n });
     await queue.init();
     mock.failBalance = true;
-    await within(5_000, queue.add({ label: "t1", logger, submit: async () => `0x${"01".repeat(32)}` }));
+    await within(5_000, queue.add({ label: "t1", logger, submit: minedSend("01") }));
     await new Promise((r) => setTimeout(r, 50));
     mock.failBalance = false;
     let ran = false;
-    const t2 = await within(5_000, queue.add({ label: "t2", logger, submit: async () => ((ran = true), `0x${"02".repeat(32)}`) }));
+    const t2 = await within(5_000, queue.add({ label: "t2", logger, submit: () => ((ran = true), minedSend("02")()) }));
     mock.failNonce = true;
     const r = await within(
       5_000,
@@ -1614,6 +1532,16 @@ async function plumbingChecks() {
       sentGas(),
     );
   }
+}
+
+/** A send the mock records as mined at once, for queue checks that send no real transaction. */
+function minedSend(byte: string): () => Promise<Hex> {
+  return async () => {
+    const hash = `0x${byte.repeat(32)}` as Hex;
+    mock.mined.set(hash, []);
+    mock.nonce += 1;
+    return hash;
+  };
 }
 
 async function main() {
