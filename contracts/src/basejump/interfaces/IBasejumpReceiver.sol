@@ -13,6 +13,9 @@ interface IBasejumpReceiver {
     // ─── Errors ──────────────────────────────────────────────────
 
     error LandingNotSet();
+    error SourceEmitterAlreadySet();
+    error InvalidSource(uint16 chain, bytes32 emitter);
+    error MessageAlreadyProcessed(uint64 sequence);
 
     // ─── Functions ───────────────────────────────────────────────
 
