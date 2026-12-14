@@ -8,7 +8,7 @@ import { parseNttTransfer } from "../../ingest/payload";
 import { bytes32ToAddress, normalizeRecipient } from "../../utils";
 import { INTENT } from "../../deployments";
 
-import { basejump } from "./basejump/flows";
+import { basejump, STATUS as BASEJUMP_STATUS } from "./basejump/flows";
 import { BASEJUMP_ASSETS, nttSymbol, tokenKeys } from "./tokens";
 import { byChain } from "./utxo/routes";
 
@@ -114,10 +114,11 @@ const UNION = `
          COALESCE((b.initiated->>'blockTimestamp')::bigint, (b.completed->>'blockTimestamp')::bigint),
          COALESCE(b.source_chain, 'ethereum'), b.sender, COALESCE(b.dest_chain, 'hydration'), b.recipient,
          b.source_asset, COALESCE(b.gross_amount, b.net_amount), NULL, b.fee,
-         CASE WHEN b.state IN ('completed', 'fulfilled') THEN 'completed'
-              WHEN b.state = 'queued' THEN 'held' ELSE 'pending' END,
+         CASE b.state ${Object.entries(BASEJUMP_STATUS)
+           .map(([state, status]) => `WHEN '${state}' THEN '${status}'`)
+           .join(" ")} ELSE 'pending' END,
          b.state,
-         ${refs("b.initiated", "b.completed", "b.queued", "b.fulfilled")}
+         ${refs("b.initiated", "b.completed", "b.queued", "b.fulfilled", "b.removed")}
     FROM basejump_transfers b
    WHERE ${validLegs(basejump, "b")}
 `;
