@@ -48,35 +48,11 @@ function positiveMs(name: string, fallback: number, unitMs: number): number {
   return v * unitMs;
 }
 
-/**
- * Queued payouts. A landing short of float queues a payout instead of paying it; the app pays the
- * queue head as soon as the pool covers it (see payouts.ts). It checks after every delivery it
- * handles and on this timer, so a refill by the settlement leg is picked up within one interval.
- */
+/** How often the keeper checks the landing's lanes; it also checks after every delivery. */
 export const QUEUED_PAYOUT_POLL_MS = positiveMs("QUEUED_PAYOUT_POLL_SECONDS", 60, 1_000);
 
 /**
- * The `waiting` head alert's threshold (time at the head), the backlog alert's first threshold
- * (oldest first-seen age) and the first revert pause; see the README's alert table. A short float
- * clears in about one settlement (~13-25 min), so 30 min means something else is wrong: the pool
- * is not being refilled, or the head can never be paid and is holding every later payout behind it.
+ * How long a lane head may wait before an alert, and how long a lane pauses after repeated failed
+ * payments. A short pool refills within one settlement, so longer means it is not being refilled.
  */
 export const QUEUED_PAYOUT_ALERT_MS = positiveMs("QUEUED_PAYOUT_ALERT_MINUTES", 30, 60_000);
-
-/**
- * The most payouts one keeper round sends before it stops and leaves the rest to the next one. After a
- * confirmed `fulfillPending` the round continues with the new head, so a funded backlog clears in
- * one round instead of one payout per poll. The cap is per round, not per poke: a poke that arrives
- * during a round starts the next round at once, so it bounds RPC reads and gas per round only.
- * An integer from 1 to 100; anything else fails at startup.
- */
-export const QUEUED_PAYOUT_MAX_PER_RUN = boundedInt("QUEUED_PAYOUT_MAX_PER_RUN", 10, 1, 100);
-
-/** An integer from env between `min` and `max` inclusive; fails at startup on anything else. */
-function boundedInt(name: string, fallback: number, min: number, max: number): number {
-  const v = optNum(name, fallback);
-  if (!Number.isInteger(v) || v < min || v > max) {
-    throw new Error(`${name} must be an integer from ${min} to ${max}, got ${process.env[name]}`);
-  }
-  return v;
-}
