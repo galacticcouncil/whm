@@ -71,14 +71,14 @@ No runtime upgrade and no referendum: everything below uses existing on-chain ma
 ```
 TC seat (any one) ──► NttPauser.pause([m1…mN]) ──► manager.pause()  ×N   (NttPauser is the pauser)
 TC motion ──► dispatch_as_emergency_admin ──► manager.unpause() ×N        (EmergencyAdmin is the owner)
-TC motion ──► dispatch_as_emergency_admin ──► NttPauser.setMembers
+TC motion ──► dispatch_as_emergency_admin ──► NttPauser.setMember
 ```
 
 ### Contract: `contracts/src/ntt/NttPauser.sol`
 
-The contract is small, UUPS-upgradeable like every stateful whm contract, and holds no funds. It
-follows `GovernanceDispatcher`: ERC-7201 storage (`hydration.storage.NttPauser`), a
-`_disableInitializers()` constructor, and a proxy initialized atomically at deployment. Interface:
+The contract is small, UUPS-upgradeable like every stateful whm contract, and holds no funds. Like
+the other UUPS contracts here it keeps plain state variables (`owner` and the `isMember` mapping),
+has a `_disableInitializers()` constructor, and its proxy is initialized atomically at deployment. Interface:
 `contracts/src/ntt/interfaces/INttPauser.sol`; the manager calls go through `INttManager`
 (`pause()`, `pauser()`, `RequireContractIsNotPaused`).
 
@@ -86,13 +86,15 @@ follows `GovernanceDispatcher`: ERC-7201 storage (`hydration.storage.NttPauser`)
   setter.
   - `_authorizeUpgrade` is `onlyOwner`, so an upgrade is one TC motion through EmergencyAdmin. That
     grants nothing new: the same motion already owns every Hydration manager.
-  - `initialize` rejects a zero owner and an empty member list.
+  - `initialize` rejects a zero owner and a zero member. An empty member list is allowed: the
+    owner can always pause, and seats can be added later.
 - **Members:**
-  - stored as a set: a mapping plus an array for enumeration;
-  - `setMembers(address[] calldata)`, `onlyOwner`, **replaces** the whole set. This makes syncing
-    with the TC one call;
-  - rejects an empty list, zero addresses, duplicates and more than `MAX_MEMBERS` (64);
-  - views `isMember(address)` and `members()`.
+  - a single `mapping(address => bool) isMember`, with no array and no cap;
+  - `setMember(address account, bool allowed)`, `onlyOwner`, adds or removes one seat and emits
+    `MemberSet(account, allowed)`. It rejects the zero address; setting the current value again is
+    harmless;
+  - a TC change is one motion with one `setMember` leg per seat that joins or leaves;
+  - the contract cannot list its members. `MemberSet` events are the record.
 - `pause(address[] calldata managers)`, callable by a member or the owner, returns
   `(paused, skipped, failed)`:
   - An empty list reverts with `EmptyList`.
@@ -119,11 +121,11 @@ follows `GovernanceDispatcher`: ERC-7201 storage (`hydration.storage.NttPauser`)
   A manager's pauser can call only `pause()` and `transferPauserCapability()`, so a compromised
   seat can only grief-pause. It cannot move roles or resume. It can pause again as soon as an
   unpause passes, so an illegitimate pause is answered with one motion that removes the seat
-  (`setMembers`) and unpauses together. If the contract itself is ever broken beyond an upgrade,
+  (`setMember(seat, false)`) and unpauses together. If the contract itself is ever broken beyond an upgrade,
   the managers' owner moves the role with `transferPauserCapability` directly.
 
-- Errors: `ZeroAddress`, `EmptyList`, `Duplicate`, `TooManyMembers`, `NotOwner`, `NotMember`.
-- Events: `MembersSet`, `ManagerPaused`, `AlreadyPaused`, `PauseFailed`, `Paused`.
+- Errors: `ZeroAddress`, `EmptyList`, `NotOwner`, `NotMember`.
+- Events: `MemberSet`, `ManagerPaused`, `AlreadyPaused`, `PauseFailed`, `Paused`.
 
 ### Tests
 
@@ -132,8 +134,8 @@ follows `GovernanceDispatcher`: ERC-7201 storage (`hydration.storage.NttPauser`)
 **`contracts/test/ntt/NttPauserTest.sol`**, 27 tests, runs against `MockPausableNttManager`, which
 reproduces NTT's `PausableOwnable` guards and errors exactly:
 
-1. Initialization sets the state, rejects a zero owner and an empty member list, runs once, and the
-   implementation is locked. The ERC-7201 slot matches its namespace.
+1. Initialization sets the state, rejects a zero owner and a zero member, accepts an empty member
+   list, runs once, and the implementation is locked.
 2. A member's `pause(list)` pauses every manager with the expected events; a one-element list
    pauses just that manager; the owner may call it; a non-member gets `NotMember`; an empty list
    gets `EmptyList`.
@@ -143,8 +145,8 @@ reproduces NTT's `PausableOwnable` guards and errors exactly:
    revert only starts with the already-paused selector, and an address without code are all
    `PauseFailed` while the others still pause.
 5. Only the manager's owner unpauses; the pauser exposes no role passthrough and rejects value.
-6. `setMembers` is owner-only, replaces the whole set (a removed member loses access immediately),
-   rejects every invalid list without touching state, and enforces the cap.
+6. `setMember` is owner-only and rejects the zero address. An added seat can pause; a removed seat
+   loses access at once while the others keep it.
 7. Only the owner upgrades, and state survives the upgrade.
 8. Fuzz: random member sets; only members and the owner can pause.
 
@@ -189,7 +191,7 @@ RPC=… CHAIN_ID=222222 PK=0x… npx tsx contracts/scripts/ntt-pauser/pause.ts -
   `PauseFailed`, then re-reads `isPaused()` per manager and exits 1 if any stayed live.
 
 **Motions** are printed by the chopsticks probe (below) as `SIGN THIS` call data, built and enacted
-from the same bytes: setup, unpause and `setMembers` for the live TC.
+from the same bytes: setup, unpause, and adding any live TC seat that is not yet a member.
 
 **Where the manager list lives.** It is the same 17 addresses in `pause.ts`, the probe and the
 fork test, plus whatever UI fires the pause. A new Hydration leg is added to each of them; the
@@ -199,9 +201,11 @@ contract needs nothing.
 
 - Read `TechnicalCommittee.Members` over the configured Dwellir RPC. Never use `rpc.hydradx.cloud`.
 - Use **polkadot-api (papi)**, never `@polkadot/api`.
-- Map each member to an EVM address with the `evm_address` rule above and compare with
-  `NttPauser.members()`. The probe prints the mapped committee; a mismatch is fixed with its
-  `setMembers` motion.
+- Map each member to an EVM address with the `evm_address` rule above and check `isMember` for each.
+  The probe does this and prints a `setMember(seat, true)` motion for any seat that is missing.
+- A seat that has left the TC cannot be found through `isMember`, because the contract cannot list
+  its members. Remove it in the same motion as the TC change, or rebuild the set from the proxy's
+  `MemberSet` events and remove what is no longer on the TC.
 
 **Setup motion shape** (one TC motion):
 
@@ -232,7 +236,7 @@ under a TC `Members` origin through a preimage and a scheduler entry; a seat's c
 `Signed` origin the same way, because a papi-signed `EVM.call` fails `BadProof` on a fork.
 
 1. Print the live TC with each seat's EVM address and path. Deploy NttPauser with members = a test
-   EVM key plus the live TC, or take `--address` and add the test key with a `setMembers` motion.
+   EVM key plus the live TC, or take `--address` and add the test key with a `setMember` motion.
    Top up the EmergencyAdmin's gas only if the live balance is short, and say so.
 2. Enact the setup motion (**SIGN THIS** printed), then assert every manager's
    `pauser() == NttPauser` and owner unchanged.
@@ -245,8 +249,9 @@ under a TC `Members` origin through a preimage and a scheduler entry; a seat's c
 6. Enact the unpause motion for all 17 (**SIGN THIS** printed): all resume, the pauser role stays,
    the same WETH transfer goes through. `unpause()` reverts on a live manager, so a real motion
    after a partial pause lists only the paused ones.
-7. Enact a `setMembers` motion back to the live TC (**SIGN THIS** printed): the test key's
-   `pause()` reverts.
+7. Enact a `setMember(test key, false)` motion: the test key's `pause()` reverts.
+8. Check that every live TC seat is a member. If any is not, print (**SIGN THIS**) and enact a
+   `setMember(seat, true)` motion for those seats.
 
 With `--address <prod proxy>` the printed setup motion is the real one.
 
@@ -259,7 +264,7 @@ With `--address <prod proxy>` the printed setup motion is the real one.
     `dispatch_with_fee_payer`);
   - what it blocks;
   - the unpause motion, and that after an illegitimate pause it also removes the seat with
-    `setMembers`;
+    `setMember(seat, false)`;
   - the drift check;
   - a quarterly drill: single-manager `pause()` on a low-traffic token, then an unpause motion. Log
     it in the drill table.

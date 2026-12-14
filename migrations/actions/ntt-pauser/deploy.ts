@@ -58,16 +58,12 @@ export async function deploy(params: DeployParams): Promise<DeployResult> {
   }
   const proxyAddress = proxyReceipt.contractAddress;
 
-  const [configuredOwner, configuredMembers] = (await Promise.all([
-    publicClient.readContract({ address: proxyAddress, abi, functionName: "owner" }),
-    publicClient.readContract({ address: proxyAddress, abi, functionName: "members" }),
-  ])) as [Address, Address[]];
+  const configuredOwner = (await publicClient.readContract({ address: proxyAddress, abi, functionName: "owner" })) as Address;
   if (getAddress(configuredOwner) !== owner) throw new Error(`Pauser owner mismatch: ${configuredOwner}`);
-  if (
-    configuredMembers.length !== members.length ||
-    configuredMembers.some((member, i) => getAddress(member) !== members[i])
-  ) {
-    throw new Error(`Pauser members mismatch: ${configuredMembers.join(",")}`);
+  // A fresh proxy holds only the members `initialize` set, so checking each of them is the full readback.
+  for (const member of members) {
+    const isMember = await publicClient.readContract({ address: proxyAddress, abi, functionName: "isMember", args: [member] });
+    if (!isMember) throw new Error(`Pauser member missing: ${member}`);
   }
 
   return {

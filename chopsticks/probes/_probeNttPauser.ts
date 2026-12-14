@@ -12,15 +12,18 @@
  *   5. outbound stops: a funded WETH `transfer` reverts with the sequence unchanged; HDX (locking)
  *      reverts with `RequireContractIsNotPaused`
  *   6. enact the unpause motion: every manager resumes and the same WETH transfer goes through
- *   7. enact a `setMembers` motion back to the live committee: the test key can no longer pause
+ *   7. enact a `setMember(test key, false)` motion: the test key can no longer pause
+ *   8. every live committee seat must be a member; any that is not gets a `setMember(seat, true)`
+ *      motion, printed and enacted
  *
  * Motions are enacted under a TC `Members` origin through a preimage and a scheduler entry; the
  * seat's calls under its `Signed` origin the same way (a papi-signed `EVM.call` fails BadProof on a
  * fork).
  *
- * SIGN THIS: the setup, unpause and `setMembers` motions print the `technicalCommittee.propose` call
- * a seat submits. Run with `--address <prod proxy>` and they are the real motions for it; the
- * `setMembers` one carries the live committee and is the template for a rotation.
+ * SIGN THIS: the setup, unpause and missing-seat motions print the `technicalCommittee.propose`
+ * call a seat submits. Run with `--address <prod proxy>` and they are the real motions for it. The
+ * contract cannot list its members, so a seat that left the committee is not detected here: remove
+ * it with the same motion shape and `allowed = false`.
  *
  *   pnpm --filter @whm/contracts build
  *   npx tsx chopsticks/probes/_probeNttPauser.ts
@@ -118,10 +121,9 @@ const MANAGER_ABI = parseAbi([
 ]);
 const PAUSER_ABI = parseAbi([
   "function owner() view returns (address)",
-  "function members() view returns (address[])",
   "function isMember(address) view returns (bool)",
   "function pause(address[] managers) returns (uint256 paused, uint256 skipped, uint256 failed)",
-  "function setMembers(address[] members)",
+  "function setMember(address account, bool allowed)",
 ]);
 const PAUSED = toEventSelector("Paused(address,uint256,uint256,uint256)");
 const NOT_PAUSED = toFunctionSelector("RequireContractIsNotPaused()");
@@ -372,16 +374,17 @@ const unpauseLegs = (managers: Address[]): AdminLeg[] =>
   }));
 
 /**
- * `NttPauser.setMembers`: replaces the whole member set.
+ * `NttPauser.setMember`: adds or removes one member.
  * @param pauser The NttPauser proxy.
- * @param members The new set, usually the live committee's EVM addresses.
- * @returns The leg, with gas sized for clearing the old set and writing the new one.
+ * @param account The member's EVM address.
+ * @param allowed True to add, false to remove.
+ * @returns The leg.
  */
-const setMembersLeg = (pauser: Address, members: Address[]): AdminLeg => ({
-  label: `${pauser}.setMembers([${members.length}])`,
+const setMemberLeg = (pauser: Address, account: Address, allowed: boolean): AdminLeg => ({
+  label: `${pauser}.setMember(${account}, ${allowed})`,
   target: pauser,
-  input: encodeFunctionData({ abi: PAUSER_ABI, functionName: "setMembers", args: [members] }),
-  gas: 150_000n + 70_000n * BigInt(members.length),
+  input: encodeFunctionData({ abi: PAUSER_ABI, functionName: "setMember", args: [account, allowed] }),
+  gas: SIMPLE_CALL_GAS,
 });
 
 /**
@@ -546,7 +549,7 @@ async function main(): Promise<void> {
     if (EXISTING) {
       pauser = getAddress(EXISTING);
       console.log(`   existing ${pauser}`);
-      await motion("setMembers(committee + test key)", [setMembersLeg(pauser, [...seats.map((s) => s.evm), member.address])]);
+      await motion("setMember(test key, true)", [setMemberLeg(pauser, member.address, true)]);
     } else {
       const artifact = forgeArtifact("NttPauser");
       const proxy = forgeArtifact("ERC1967Proxy");
@@ -671,14 +674,30 @@ async function main(): Promise<void> {
     record("weth transfer goes through, sequence +1",
       checkIfEthereumExecuted(sent) && (await sequence(WETH_MANAGER)) === seq + 1n);
 
-    // ── 7. setMembers motion ──
-    console.log(`\n── 7. setMembers motion (drop the test key) ──`);
-    await motion("setMembers(committee)", [setMembersLeg(pauser, seats.map((s) => s.evm))], true);
-    const isMember = await retry(() => pub.readContract({ address: pauser, abi: PAUSER_ABI, functionName: "isMember", args: [member.address] }));
-    record("test key is no longer a member", !isMember);
+    const isMember = (a: Address) =>
+      retry(() => pub.readContract({ address: pauser, abi: PAUSER_ABI, functionName: "isMember", args: [a] }));
+
+    // ── 7. remove the test key ──
+    console.log(`\n── 7. setMember motion (remove the test key) ──`);
+    await motion("setMember(test key, false)", [setMemberLeg(pauser, member.address, false)]);
+    record("test key is no longer a member", !(await isMember(member.address)));
     const target = MANAGERS[0];
     const denied = await eventsAt(hydration, (await member.call(pauser, encodeFunctionData({ abi: PAUSER_ABI, functionName: "pause", args: [[target]] }))).blockHash);
     record("its pause() reverts and the manager stays live", checkIfEthereumExecuted(denied, "Revert") && !(await isPaused(target)));
+
+    // ── 8. every live seat is a member ──
+    console.log(`\n── 8. Live committee seats ──`);
+    const missing: Seat[] = [];
+    for (const s of seats) if (!(await isMember(s.evm))) missing.push(s);
+    if (missing.length) {
+      console.log(`   ⚠ ${missing.length} seat(s) not a member: ${missing.map((s) => s.evm).join(", ")}`);
+      await motion("setMember(missing seats, true)", missing.map((s) => setMemberLeg(pauser, s.evm, true)), true);
+    } else {
+      console.log(`   all ${seats.length} seats are members`);
+    }
+    const stillMissing: Address[] = [];
+    for (const s of seats) if (!(await isMember(s.evm))) stillMissing.push(s.evm);
+    record(`every live seat is a member`, stillMissing.length === 0, stillMissing.join(", "));
 
     const failed = results.filter((ok) => !ok).length;
     console.log(`\n🥢 ${failed ? "❌" : "✅"} ${results.length - failed}/${results.length}`);

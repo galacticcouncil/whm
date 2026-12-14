@@ -36,16 +36,9 @@ contract NttPauserTest is Test {
 
     function test_initialize_setsState() public view {
         assertEq(pauser.owner(), owner);
-        assertEq(pauser.members(), _pair(alice, bob));
         assertTrue(pauser.isMember(alice));
         assertTrue(pauser.isMember(bob));
         assertFalse(pauser.isMember(owner));
-    }
-
-    function test_storageLocation_matchesErc7201() public pure {
-        bytes32 expected =
-            keccak256(abi.encode(uint256(keccak256("hydration.storage.NttPauser")) - 1)) & ~bytes32(uint256(0xff));
-        assertEq(expected, 0x725e3c58210934c95c5c3164ed8f1b81b5c48e5d1c7bc4ce191b478b79e4ef00);
     }
 
     function test_initialize_rejectsZeroOwner() public {
@@ -54,10 +47,17 @@ contract NttPauserTest is Test {
         new ERC1967Proxy(address(impl), abi.encodeCall(NttPauser.initialize, (address(0), _one(alice))));
     }
 
-    function test_initialize_rejectsEmptyMembers() public {
+    /// @dev No members is a valid start: the owner can still pause and add seats later.
+    function test_initialize_acceptsNoMembers() public {
+        NttPauser empty = _deploy(owner, new address[](0));
+        assertFalse(empty.isMember(alice));
+        assertEq(empty.owner(), owner);
+    }
+
+    function test_initialize_rejectsZeroMember() public {
         NttPauser impl = new NttPauser();
-        vm.expectRevert(INttPauser.EmptyList.selector);
-        new ERC1967Proxy(address(impl), abi.encodeCall(NttPauser.initialize, (owner, new address[](0))));
+        vm.expectRevert(INttPauser.ZeroAddress.selector);
+        new ERC1967Proxy(address(impl), abi.encodeCall(NttPauser.initialize, (owner, _pair(alice, address(0)))));
     }
 
     function test_initialize_onlyOnce() public {
@@ -272,72 +272,48 @@ contract NttPauserTest is Test {
         }
     }
 
-    // ─── setMembers ──────────────────────────────────────────────
+    // ─── setMember ───────────────────────────────────────────────
 
-    function test_setMembers_replacesSet() public {
+    function test_setMember_addsMember() public {
         address carol = makeAddr("carol");
 
         vm.expectEmit(address(pauser));
-        emit INttPauser.MembersSet(_pair(bob, carol));
+        emit INttPauser.MemberSet(carol, true);
         vm.prank(owner);
-        pauser.setMembers(_pair(bob, carol));
+        pauser.setMember(carol, true);
 
-        assertEq(pauser.members(), _pair(bob, carol));
-        assertFalse(pauser.isMember(alice));
-        assertTrue(pauser.isMember(bob));
         assertTrue(pauser.isMember(carol));
+        vm.prank(carol);
+        pauser.pause(_managerList());
+        _assertAllPaused();
+    }
+
+    /// @dev A removed seat loses access in the same block, so one motion answers an illegitimate pause.
+    function test_setMember_removesMember() public {
+        vm.expectEmit(address(pauser));
+        emit INttPauser.MemberSet(alice, false);
+        vm.prank(owner);
+        pauser.setMember(alice, false);
+
+        assertFalse(pauser.isMember(alice));
+        assertTrue(pauser.isMember(bob), "other members untouched");
 
         address[] memory list = _managerList();
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(INttPauser.NotMember.selector, alice));
         pauser.pause(list);
-
-        vm.prank(carol);
-        pauser.pause(list);
-        _assertAllPaused();
     }
 
-    function test_setMembers_onlyOwner() public {
+    function test_setMember_onlyOwner() public {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(INttPauser.NotOwner.selector, alice));
-        pauser.setMembers(_one(stranger));
+        pauser.setMember(stranger, true);
     }
 
-    function test_setMembers_rejectsInvalidLists() public {
-        vm.startPrank(owner);
-
-        vm.expectRevert(INttPauser.EmptyList.selector);
-        pauser.setMembers(new address[](0));
-
-        vm.expectRevert(INttPauser.ZeroAddress.selector);
-        pauser.setMembers(_pair(alice, address(0)));
-
-        vm.expectRevert(abi.encodeWithSelector(INttPauser.Duplicate.selector, alice));
-        pauser.setMembers(_pair(alice, alice));
-
-        address[] memory tooMany = new address[](pauser.MAX_MEMBERS() + 1);
-        for (uint256 i; i < tooMany.length; ++i) {
-            // forge-lint: disable-next-line(unsafe-typecast)
-            tooMany[i] = address(uint160(i + 1));
-        }
-        vm.expectRevert(
-            abi.encodeWithSelector(INttPauser.TooManyMembers.selector, tooMany.length, pauser.MAX_MEMBERS())
-        );
-        pauser.setMembers(tooMany);
-
-        vm.stopPrank();
-        assertEq(pauser.members(), _pair(alice, bob), "rejected list left state untouched");
-    }
-
-    function test_setMembers_acceptsCap() public {
-        address[] memory full = new address[](pauser.MAX_MEMBERS());
-        for (uint256 i; i < full.length; ++i) {
-            // forge-lint: disable-next-line(unsafe-typecast)
-            full[i] = address(uint160(i + 1));
-        }
+    function test_setMember_rejectsZeroAddress() public {
         vm.prank(owner);
-        pauser.setMembers(full);
-        assertEq(pauser.members().length, full.length);
+        vm.expectRevert(INttPauser.ZeroAddress.selector);
+        pauser.setMember(address(0), true);
     }
 
     // ─── Upgrade ─────────────────────────────────────────────────
@@ -355,28 +331,24 @@ contract NttPauserTest is Test {
         bytes32 implementation = vm.load(address(pauser), ERC1967Utils.IMPLEMENTATION_SLOT);
         assertEq(address(uint160(uint256(implementation))), next);
         assertEq(pauser.owner(), owner, "state survives upgrade");
-        assertEq(pauser.members(), _pair(alice, bob));
+        assertTrue(pauser.isMember(alice));
+        assertTrue(pauser.isMember(bob));
     }
 
     // ─── Fuzz ────────────────────────────────────────────────────
 
     function testFuzz_onlyMembersAndOwnerPause(address[8] memory raw, uint256 n, address caller) public {
         n = bound(n, 1, raw.length);
-        address[] memory candidates = new address[](n);
-        uint256 count;
+
+        vm.startPrank(owner);
+        pauser.setMember(alice, false);
+        pauser.setMember(bob, false);
         for (uint256 i; i < n; ++i) {
-            if (raw[i] == address(0) || _contains(candidates, count, raw[i])) continue;
-            candidates[count++] = raw[i];
+            if (raw[i] != address(0)) pauser.setMember(raw[i], true);
         }
-        vm.assume(count > 0);
-        assembly ("memory-safe") {
-            mstore(candidates, count)
-        }
+        vm.stopPrank();
 
-        vm.prank(owner);
-        pauser.setMembers(candidates);
-
-        bool allowed = caller == owner || _contains(candidates, count, caller);
+        bool allowed = caller == owner || (caller != address(0) && _contains(raw, n, caller));
         address[] memory list = _managerList();
 
         vm.prank(caller);
@@ -409,7 +381,7 @@ contract NttPauserTest is Test {
         }
     }
 
-    function _contains(address[] memory list, uint256 count, address account) internal pure returns (bool) {
+    function _contains(address[8] memory list, uint256 count, address account) internal pure returns (bool) {
         for (uint256 i; i < count; ++i) {
             if (list[i] == account) return true;
         }
