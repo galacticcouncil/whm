@@ -39,6 +39,7 @@ export const entryPoints = {
   // src/apps/psm/hydration.ts's doc comment for why.
   "psm-hydration/app": "src/apps/psm/hydration.ts",
   "psm-base/app": "src/apps/psm/base.ts",
+  "ntt-base/app": "src/apps/ntt-base/app.ts",
 };
 
 /**
