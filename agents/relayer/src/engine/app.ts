@@ -8,6 +8,7 @@ import logger from "../logger";
 import type { EngineConfig } from "../config";
 import type { ChainId, RelayerApp } from "../types";
 
+import { retryDelay } from "./retry";
 import { sourceTx } from "./source-tx";
 
 export interface AppOptions {
@@ -24,7 +25,7 @@ export interface AppOptions {
   startingSequence?: Record<ChainId, bigint>;
   /** Total attempts per VAA before the engine gives up. */
   retries?: number;
-  /** Backoff between attempts: min(2^attempt * base, max). */
+  /** Backoff between attempts: min(2^attempt * base, max), or until a `NotYetDue` is due. */
   backoff?: { baseMs: number; maxMs: number };
   /**
    * Resolve `ctx.sourceTxHash` before handlers run, holding the VAA until Wormholescan has indexed
@@ -32,6 +33,39 @@ export interface AppOptions {
    * app that just logs it should leave this off and relay the moment the spy delivers.
    */
   sourceTx?: boolean;
+}
+
+/**
+ * The engine's options for one role, apart from the app so they can be checked without Redis.
+ *
+ * @param cfg Spy endpoint + Redis, shared by every role.
+ * @param opts Namespace and retry policy for this role.
+ */
+export function engineOptions(cfg: EngineConfig, opts: AppOptions) {
+  return {
+    name: opts.name,
+    logger,
+    spyEndpoint: cfg.spyEndpoint,
+    redis: cfg.redis,
+    // Ours instead — see engine/source-tx.ts. The engine's sleeps a flat 32s on the miss that
+    // every fresh VAA produces, because the spy is ahead of the Wormholescan indexer it asks.
+    fetchSourceTxhash: false,
+    ...(opts.retries ? { workflows: { retries: opts.retries } } : {}),
+    ...(opts.backoff
+      ? {
+          retryBackoffOptions: {
+            baseDelayMs: opts.backoff.baseMs,
+            maxDelayMs: opts.backoff.maxMs,
+            // BullMQ hands a custom strategy the job's error after the attempt count.
+            backOffFn: (attempts: number, _type?: string, err?: unknown) =>
+              retryDelay(opts.backoff!, attempts, err),
+          },
+        }
+      : {}),
+    ...(opts.startingSequence
+      ? { missedVaaOptions: { startingSequenceConfig: opts.startingSequence } }
+      : {}),
+  };
 }
 
 /**
@@ -50,24 +84,7 @@ export function createApp(cfg: EngineConfig, opts: AppOptions): RelayerApp {
   );
 
 
-  const app = new StandardRelayerApp<StandardRelayerContext>(Environment.MAINNET, {
-    name: opts.name,
-    logger,
-    spyEndpoint: cfg.spyEndpoint,
-    redis: cfg.redis,
-    // Ours instead — see engine/source-tx.ts. The engine's sleeps a flat 32s on the miss that
-    // every fresh VAA produces, because the spy is ahead of the Wormholescan indexer it asks.
-    fetchSourceTxhash: false,
-    ...(opts.retries ? { workflows: { retries: opts.retries } } : {}),
-    ...(opts.backoff
-      ? {
-          retryBackoffOptions: { baseDelayMs: opts.backoff.baseMs, maxDelayMs: opts.backoff.maxMs },
-        }
-      : {}),
-    ...(opts.startingSequence
-      ? { missedVaaOptions: { startingSequenceConfig: opts.startingSequence } }
-      : {}),
-  });
+  const app = new StandardRelayerApp<StandardRelayerContext>(Environment.MAINNET, engineOptions(cfg, opts));
 
   // Registered here so it runs ahead of the chain routes, which `listen()` appends last.
   if (opts.sourceTx) app.use(sourceTx() as never);
