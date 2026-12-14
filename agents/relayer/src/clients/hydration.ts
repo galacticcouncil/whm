@@ -14,7 +14,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { hydration, HYDRATION_EVM_CHAIN_ID } from "../chains";
-import { chainFees } from "../utils/fees";
+import { chainFees, feeParams, type FeeOverrides } from "../utils/fees";
 
 /** Account plus read and write clients for one chain; writes go to `wallet.chain`. */
 export interface ChainClients {
@@ -82,21 +82,22 @@ export async function hydrationReader(rpcUrl: string): Promise<PublicClient<Tran
  * @param call The contract, function, and arguments to submit.
  * @param nonce Nonce to submit under.
  * @param opts `gasMarginBps`: gas limit = estimate plus this share of it. `gasFloor`: the least gas
- *   limit, for a call that may do more work at inclusion than when it was estimated.
+ *   limit, for a call that may do more work at inclusion than when it was estimated. `fees`: the
+ *   queue's fees for this send; the chain's current fees when omitted.
  * @returns The transaction hash.
  */
 export async function submit(
   clients: ChainClients,
   call: Call,
   nonce: number,
-  opts: { gasMarginBps?: bigint; gasFloor?: bigint } = {},
+  opts: SubmitOpts = {},
 ): Promise<Hash> {
   const { account, publicClient, wallet } = clients;
   const { to: address, abi, functionName, args } = call;
 
   await publicClient.simulateContract({ address, abi, functionName, args, account });
 
-  const fees = await chainFees(wallet.chain, publicClient);
+  const fees = opts.fees ?? (await chainFees(wallet.chain, publicClient));
 
   let gas: bigint | undefined;
   if (opts.gasMarginBps || opts.gasFloor) {
@@ -106,15 +107,10 @@ export async function submit(
   }
 
   // Fee fields are always explicit, so viem never falls back to its cached tx-type guess.
-  const tx = { address, abi, functionName, args, nonce, account, ...(gas ? { gas } : {}) } as const;
-  return fees.kind === "legacy"
-    ? wallet.writeContract({ ...tx, gasPrice: fees.gasPrice })
-    : wallet.writeContract({
-        ...tx,
-        maxFeePerGas: fees.maxFeePerGas,
-        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
-      });
+  return wallet.writeContract({ address, abi, functionName, args, nonce, account, ...(gas ? { gas } : {}), ...feeParams(fees) });
 }
+
+export type SubmitOpts = { gasMarginBps?: bigint; gasFloor?: bigint; fees?: FeeOverrides };
 
 /**
  * Submit `receiveMessage(vaa)` under a caller-owned nonce.
@@ -133,7 +129,7 @@ export async function receiveMessage(
   to: Address,
   vaaBytes: Buffer,
   nonce: number,
-  opts: { gasMarginBps?: bigint; gasFloor?: bigint } = {},
+  opts: SubmitOpts = {},
 ): Promise<Hash> {
   const args = [`0x${vaaBytes.toString("hex")}`] as const;
   return submit(clients, { to, abi, functionName: "receiveMessage", args }, nonce, opts);
