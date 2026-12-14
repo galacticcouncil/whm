@@ -68,8 +68,11 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         return 0;
     }
 
-    function publishMessage(uint32, bytes memory, uint8) external payable returns (uint64 sequence) {
+    uint8 public lastConsistency;
+
+    function publishMessage(uint32, bytes memory, uint8 consistency) external payable returns (uint64 sequence) {
         if (failOnPublish) revert PublishReached();
+        lastConsistency = consistency;
         sequence = _nextSequence;
         _nextSequence++;
     }
@@ -99,7 +102,7 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         unroutedToken = new MockERC20();
         landing = BasejumpTestHelpers.addressToBytes32(landingAddr);
 
-        BasejumpEmitter impl = new BasejumpEmitter();
+        BasejumpEmitter impl = new BasejumpEmitter(200);
         // tokenBridge = 0x0 — the NTT path must never touch it. Any read would revert here.
         ERC1967Proxy proxy =
             new ERC1967Proxy(address(impl), abi.encodeCall(BasejumpEmitter.initialize, (address(this))));
@@ -110,6 +113,7 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         emitter.setLanding(landing);
         emitter.setNttManager(address(eurc), address(nttManager));
         emitter.setAssetFee(address(eurc), BASEJUMP_FEE);
+        emitter.setMinNetAmount(address(eurc), 1e6);
 
         eurc.mint(user, TRANSFER_AMOUNT);
         unroutedToken.mint(user, TRANSFER_AMOUNT);
@@ -221,5 +225,87 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         _bridge(eurc, TRANSFER_AMOUNT, 0);
 
         assertEq(eurc.allowance(address(emitter), address(nttManager)), 0, "stale approval left");
+    }
+
+    // ─── Consistency level ──────────────────────────────────────────
+
+    function testPublishesAtConstructorLevel() public {
+        _bridge(eurc, TRANSFER_AMOUNT / 2, 0);
+        assertEq(lastConsistency, 200);
+
+        BasejumpEmitter safe = BasejumpEmitter(
+            address(
+                new ERC1967Proxy(
+                    address(new BasejumpEmitter(201)), abi.encodeCall(BasejumpEmitter.initialize, (address(this)))
+                )
+            )
+        );
+        safe.setLanding(landing);
+        safe.setNttManager(address(eurc), address(nttManager));
+        safe.setMinNetAmount(address(eurc), 1e6);
+        vm.startPrank(user);
+        eurc.approve(address(safe), TRANSFER_AMOUNT / 2);
+        safe.bridgeViaWormhole(address(eurc), TRANSFER_AMOUNT / 2, recipient, "");
+        vm.stopPrank();
+        assertEq(lastConsistency, 201);
+    }
+
+    function testConstructorRejectsOtherLevels(uint8 level) public {
+        vm.assume(level != 200 && level != 201);
+        vm.expectRevert(abi.encodeWithSelector(BasejumpEmitter.UnsupportedConsistencyLevel.selector, level));
+        new BasejumpEmitter(level);
+    }
+
+    // ─── Minimum ────────────────────────────────────────────────────
+
+    function testMinimumCheckedOnNet() public {
+        uint256 min = 5e6;
+        emitter.setMinNetAmount(address(eurc), min);
+        failOnPublish = true;
+
+        vm.startPrank(user);
+        eurc.approve(address(emitter), min);
+        vm.expectRevert(abi.encodeWithSelector(IBasejumpEmitter.AmountBelowMinimum.selector, min - BASEJUMP_FEE, min));
+        emitter.bridgeViaWormhole(address(eurc), min, recipient, "");
+        vm.stopPrank();
+
+        assertEq(eurc.balanceOf(user), TRANSFER_AMOUNT, "user must keep their tokens");
+    }
+
+    function testMinimumMetExactly() public {
+        uint256 min = 5e6;
+        emitter.setMinNetAmount(address(eurc), min);
+
+        _bridge(eurc, min + BASEJUMP_FEE, 0);
+        assertEq(nttManager.getTransfer(0).amount, min + BASEJUMP_FEE);
+    }
+
+    function testUnsetMinimumRevertsBeforePullingTokens() public {
+        MockNttManager manager = new MockNttManager(address(unroutedToken));
+        emitter.setNttManager(address(unroutedToken), address(manager));
+        failOnPublish = true;
+
+        vm.startPrank(user);
+        unroutedToken.approve(address(emitter), TRANSFER_AMOUNT);
+        vm.expectCall(address(unroutedToken), abi.encodeWithSelector(MockERC20.transferFrom.selector), 0);
+        vm.expectRevert(
+            abi.encodeWithSelector(IBasejumpEmitter.MinNetAmountNotSet.selector, address(unroutedToken))
+        );
+        emitter.bridgeViaWormhole(address(unroutedToken), TRANSFER_AMOUNT, recipient, "");
+        vm.stopPrank();
+
+        assertEq(unroutedToken.balanceOf(user), TRANSFER_AMOUNT, "user must keep their tokens");
+    }
+
+    function testSetMinNetAmountRejectsZero() public {
+        vm.expectRevert(IBasejumpEmitter.ZeroMinNetAmount.selector);
+        emitter.setMinNetAmount(address(eurc), 0);
+        assertEq(emitter.minNetAmount(address(eurc)), 1e6);
+    }
+
+    function testSetMinNetAmountOnlyOwner() public {
+        vm.prank(user);
+        vm.expectRevert(BasejumpEmitter.NotOwner.selector);
+        emitter.setMinNetAmount(address(eurc), 1);
     }
 }

@@ -20,6 +20,9 @@ interface IBasejumpEmitter {
     error ZeroAmount();
     error ZeroAmountReceived();
     error AmountTooLowForFee(uint256 amount, uint256 fee);
+    error AmountBelowMinimum(uint256 net, uint256 min);
+    error MinNetAmountNotSet(address asset);
+    error ZeroMinNetAmount();
     error SettlementRouteNotSet(address asset);
     error LandingNotSet();
 

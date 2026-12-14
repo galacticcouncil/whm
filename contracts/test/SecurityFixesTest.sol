@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 import {BasejumpLanding} from "../src/basejump/BasejumpLanding.sol";
+import {IBasejumpLanding} from "../src/basejump/interfaces/IBasejumpLanding.sol";
 
 /// @notice Mock fee-on-transfer ERC20 token
 contract FeeToken is ERC20 {
@@ -92,7 +93,7 @@ contract SecurityFixesTest is Test {
         destToken.mint(address(landing), hugeAmount);
 
         vm.prank(bridge);
-        vm.expectRevert("Amount exceeds uint128");
+        vm.expectRevert(abi.encodeWithSelector(IBasejumpLanding.AmountTooLarge.selector, hugeAmount));
         landing.transfer(address(token), hugeAmount, recipient, "");
     }
 
