@@ -73,8 +73,8 @@ const FROM = {
     utxoZec: 15_901_846n,
     /** IntentDispatcher's deploy. */
     intentsV2: 17_111_592n,
-    /** The first GatedOracle's deploy: each gate's seed is its first price. */
-    gates: 17_958_708n,
+    /** The first GatedOracle's deploy (the 14 Dec set): each gate's seed is its first price. */
+    gates: 18_137_279n,
     /** The gate keeper's first poke: a DIA round before it had nobody to copy it. */
     dia: 17_959_325n,
   },
@@ -342,6 +342,8 @@ function gatedOracles(): Watch[] {
     {
       chain: "hydration",
       role: "gated-oracle",
+      // a cursor of its own: the 9 Dec gates' cursor is past the 14 Dec set's deploy
+      id: "gated-oracle-1214",
       from: FROM.hydration.gates,
       at: [...Object.values(DIA), ...Object.values(POOL_GATES)].map((d) => d.gate),
     },
