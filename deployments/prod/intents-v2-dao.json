@@ -1,0 +1,67 @@
+{
+  "migration": "intents-v2-dao",
+  "environment": "prod",
+  "startedAt": "2026-12-14T17:12:53.691Z",
+  "completedAt": "2026-12-14T19:30:02.810Z",
+  "steps": [
+    {
+      "name": "001-transfer-ownership@forwarder",
+      "status": "completed",
+      "output": {
+        "txHash": "0x0cbb645484e45fe0d36c0a3d3cc1fb5762504a4f5e2fac16b1a8f1985029a317",
+        "contract": "0x31ab66509a8a0b5a0fdf33ff4a4297481863035c",
+        "newOwner": "0xD557AeAf1e0cB3D226BfF3B7a10C2cdA9dA081E7"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T17:12:53.692Z",
+      "completedAt": "2026-12-14T17:13:02.262Z"
+    },
+    {
+      "name": "002-transfer-ownership@dispatcher",
+      "status": "completed",
+      "output": {
+        "txHash": "0xe6a605dbfe6e16b324eafb47fc8f9ff867e4c1682e2391f86d05e2b66132bc1e",
+        "contract": "0x2c967d7e00a18c1c926fd77de733a27c3fdb3f2b",
+        "newOwner": "0xAA7e0000000000000000000000000000000AA7E1"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T17:13:02.265Z",
+      "completedAt": "2026-12-14T17:13:08.899Z"
+    },
+    {
+      "name": "003-transfer-ownership@router",
+      "status": "completed",
+      "output": {
+        "txHash": "3nfLSVR4dc4psD6ap2gRuRCJAJXyLE3RuvHubWFVjCa2",
+        "newOwner": "hydration.sputnik-dao.near"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T17:13:08.900Z",
+      "completedAt": "2026-12-14T17:13:18.676Z"
+    },
+    {
+      "name": "004-delete-keys@router",
+      "status": "completed",
+      "output": {
+        "txHash": "JBjju7V3jdTLy9D66WgB61BNvQ5Smtjuz9Pbqfo4axmg",
+        "deletedKeys": "ed25519:9hziFbfcBtkDvWuKJXxqZGM1EXKHUQn1bcAF8M4NxCxQ",
+        "owner": "hydration-whm.near",
+        "codeSha256": "432aea979242143b4bede4f3cb211b1c6d72049325dfce95c9eafa1a741b01f4"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T17:13:18.677Z",
+      "completedAt": "2026-12-14T17:13:40.391Z"
+    },
+    {
+      "name": "005-accept-ownership@router",
+      "status": "completed",
+      "output": {
+        "txHash": "",
+        "owner": "hydration.sputnik-dao.near"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T19:29:56.499Z",
+      "completedAt": "2026-12-14T19:30:02.809Z"
+    }
+  ]
+}

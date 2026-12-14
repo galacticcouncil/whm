@@ -2,7 +2,7 @@
   "migration": "utxo-withdraw-btc",
   "environment": "prod",
   "startedAt": "2026-11-24T13:21:30.622Z",
-  "completedAt": null,
+  "completedAt": "2026-12-14T19:29:42.600Z",
   "steps": [
     {
       "name": "001-deploy-withdraw",
@@ -11,7 +11,7 @@
         "txHash": "4PSVuRHWGVwREZtpR2qF4aXh5rYHMWVZwRXGR5CXWt1a",
         "withdrawAccount": "withdraw-btc.hydration-whm.near",
         "owner": "hydration-whm.near",
-        "codeSha256": "1a55ec553915c44218f9e4d08d7d10b41f39dc3f4e6a28c6076eab8e99e722a1",
+        "codeSha256": "68f8b511a66e0580e3cfb37973ff7e76cb98a2c418e5699548f84c97f6b2539e",
         "chain": "Bitcoin"
       },
       "error": null,
@@ -20,27 +20,38 @@
     },
     {
       "name": "002-transfer-ownership@withdraw",
-      "status": "failed",
-      "output": null,
-      "error": "Missing WITHDRAW_NEW_OWNER",
-      "startedAt": "2026-11-24T13:21:44.426Z",
-      "completedAt": null
+      "status": "completed",
+      "output": {
+        "txHash": "3xtZCHVi4qohe4sNjvnNwpLtnvwEkHizK7zavHQU2Ej5",
+        "newOwner": "hydration.sputnik-dao.near"
+      },
+      "error": null,
+      "startedAt": "2026-12-14T17:17:39.418Z",
+      "completedAt": "2026-12-14T17:17:49.546Z"
     },
     {
       "name": "003-delete-keys@withdraw",
-      "status": "pending",
-      "output": null,
+      "status": "completed",
+      "output": {
+        "txHash": "H2PSc2vakuqY8og9QdLQU5yGMKDiPBEVpne4xHz89xJs",
+        "deletedKeys": "ed25519:9hziFbfcBtkDvWuKJXxqZGM1EXKHUQn1bcAF8M4NxCxQ",
+        "owner": "hydration-whm.near",
+        "codeSha256": "68f8b511a66e0580e3cfb37973ff7e76cb98a2c418e5699548f84c97f6b2539e"
+      },
       "error": null,
-      "startedAt": null,
-      "completedAt": null
+      "startedAt": "2026-12-14T17:27:46.930Z",
+      "completedAt": "2026-12-14T17:27:50.058Z"
     },
     {
       "name": "004-accept-ownership@withdraw",
-      "status": "pending",
-      "output": null,
+      "status": "completed",
+      "output": {
+        "txHash": "",
+        "owner": "hydration.sputnik-dao.near"
+      },
       "error": null,
-      "startedAt": null,
-      "completedAt": null
+      "startedAt": "2026-12-14T19:29:42.406Z",
+      "completedAt": "2026-12-14T19:29:42.599Z"
     }
   ]
 }
