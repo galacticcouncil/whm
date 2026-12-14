@@ -298,22 +298,23 @@ export const ORACLE_ROUTES = {
 /**
  * DIA's oracles on Hydration, by the keys the money market reads: its updater writes each value
  * straight to the contract, `OracleUpdate(key, value, timestamp)`, no bridge. Each key's
- * `GatedOracle` (money-market `contracts/GatedOracle.sol`) copies a round only when it is newer and
- * within its band of a Hydration EMA.
+ * `GatedOracle` (money-market `contracts/GatedOracle.sol`) copies a round only when it is newer,
+ * dated at most 60 s ahead of the block, and within its band of a Hydration EMA. Addresses are the
+ * 14 Dec 2026 deployment (money-market `e963ffb`); the 9 Dec gates are retired.
  */
 export const DIA = {
-  "USDC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x0Ab549550478217a0278Fc537910938Fd5dDBAEb" },
-  "USDT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xe59AE29515A887919D2d821aaa911E504253c078" },
-  "WBTC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xa2Fb2457879D82aec0A7C36A659D17343eC34153" },
-  "DOT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x27f1b2c4E97f0795CAc1F3b5a963432D0d7585a5" },
-  "tBTC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xc5A476618267d147a7f0E94D13a7Bc57321dEB03" },
-  "ETH/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x7f3c81A4b81db5A7f10A3a34298b74630d54a27d" },
-  "PAXG/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x6015A6CB929f3a3527d1c4A6d929ea0F99666Dd7" },
-  "SOL/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x12C2cF3c4767cAe751e529D53e7E4aE6375637d5" },
-  "EUR/USD": { oracle: "0xbf727e7a9104844653e2d2661849236de0ab1787", gate: "0xF66f225AB0911017fC7694fd203091EBbF9fb267" },
-  "HYPE/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x07337CdCfB09cD026118F05a35868E2aBcd4c892" },
-  "ZEC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xE649f0E7df9A7322A8D64B7798328E32953aFBE2" },
-  "NEAR/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x5856eb03Feb28855FF15C6E90baa3495e693562d" },
+  "USDC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x88B8192464Ee72399f7023DeA852651343C8880a" },
+  "USDT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0x75271A0dAD515269DE39E80a1c2e98a42DC48307" },
+  "WBTC/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xB43A93Dbb59ec72538C1f2D05E57509c5c7607D9" },
+  "DOT/USD": { oracle: "0xdee629af973ebf5bf261ace12ffd1900ac715f5e", gate: "0xc725586e584133b6046Ab938481f7964642e0D2D" },
+  "tBTC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x6E6dd8EFC4fa341A84B4af3cb401a49fF1E4d80f" },
+  "ETH/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x20566d81Eb8960B9A03004F19492A0211559Df05" },
+  "PAXG/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x7C47BDEE36A771C604C8b2e30F61E34248E80b28" },
+  "SOL/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xc45512aFc41f9A67AEf08F2F3EA9c9D32eDb3C24" },
+  "EUR/USD": { oracle: "0xbf727e7a9104844653e2d2661849236de0ab1787", gate: "0x6cBd8df652033bA97558841988dDFAc105Efa155" },
+  "HYPE/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0xeFC73771dA7FEe9c800b9760259e5a62b8A6503d" },
+  "ZEC/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x39488b64876425b3F4e4Af8D9BdE1B68387Ca3eD" },
+  "NEAR/USD": { oracle: "0x48ae7803cd09c48434e3fc5629f15fb76f0b5ce5", gate: "0x506fD45c0c7ef12Cf4962904C0E1eAB90f1a2793" },
 } satisfies Record<string, { oracle: string; gate: string }>;
 
 /**
@@ -323,11 +324,11 @@ export const DIA = {
  * the price, never set it. `asset` is the share's Hydration id.
  */
 export const POOL_GATES = {
-  "2-Pool-HUSDC": { asset: 110, gate: "0xFcB2e033f55b36f0433317dd1053e02422275B18" },
-  "2-Pool-HUSDT": { asset: 111, gate: "0x7D3eFDBA2C91BF0f1F62De7E444A211db21b4c8f" },
-  "2-Pool-HUSDS": { asset: 112, gate: "0x1323927d15aD1761D7ba2A2d6E93b9c3625d4B43" },
-  "2-Pool-HUSDe": { asset: 113, gate: "0x761f7cF7Fe6a730acB11d36e5786848B93b38E98" },
-  "2-Pool-HUSDC.wh": { asset: 114, gate: "0x7c70a918d8a9ba700aa50F475ff097ec05009dc8" },
-  "2-Pool-HUSDT.wh": { asset: 115, gate: "0x45ffa50A79BE6AAF7bE7a4834a1c1415D7b68800" },
-  "2-Pool-HEURC": { asset: 10_044, gate: "0x31c68d87C2822411df6f6eD45738Ba5925410D13" },
+  "2-Pool-HUSDC": { asset: 110, gate: "0xC4209e6516072E31E1Be95e5214c1bB57a76E580" },
+  "2-Pool-HUSDT": { asset: 111, gate: "0x5362656Ae7bB85cca56b8C926AB0265a478218dD" },
+  "2-Pool-HUSDS": { asset: 112, gate: "0x4ddbAFCC16230d2aC69886100d0c7347344Db5B6" },
+  "2-Pool-HUSDe": { asset: 113, gate: "0xF3B363c94293a1FeB8bD3aF878C4d0E26CE5ACa4" },
+  "2-Pool-HUSDC.wh": { asset: 114, gate: "0x72C9b0e4dab1921797C0D4AfF8486Bf03499F568" },
+  "2-Pool-HUSDT.wh": { asset: 115, gate: "0xBeA4F0163E9E293484c21Aa33db09E1a2D79a4E7" },
+  "2-Pool-HEURC": { asset: 10_044, gate: "0xd39a178494F26b6Be5495F7f18D7153F9a65FaB6" },
 } satisfies Record<string, { asset: number; gate: string }>;
