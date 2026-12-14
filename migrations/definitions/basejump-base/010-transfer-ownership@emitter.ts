@@ -2,8 +2,8 @@ import type { MigrationStep } from "./types";
 import { setOwner } from "../../actions/setOwner";
 
 const step: MigrationStep = {
-  name: "008-transfer-ownership@receiver",
-  description: "Transfer Hydration receiver ownership to the Technical Committee",
+  name: "010-transfer-ownership@emitter",
+  description: "Transfer ownership to the Base Technical Committee Safe",
   action: async (ctx) => {
     const required = (k: string) => {
       if (!ctx.env[k]) throw new Error(`Missing ${k}`);
@@ -11,9 +11,9 @@ const step: MigrationStep = {
     };
 
     return await setOwner({
-      ...ctx.wallet.hydration,
-      contract: ctx.outputs["005-deploy-receiver"].proxyAddress as `0x${string}`,
-      newOwner: required("RECEIVER_NEW_OWNER") as `0x${string}`,
+      ...ctx.wallet.base,
+      contract: ctx.outputs["001-deploy-emitter"].proxyAddress as `0x${string}`,
+      newOwner: required("BASE_TC_SAFE") as `0x${string}`,
     });
   },
 };

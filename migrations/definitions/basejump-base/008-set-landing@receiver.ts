@@ -4,7 +4,7 @@ import type { MigrationStep } from "./types";
 import { setLanding } from "../../actions/basejump-receiver/setLanding";
 
 const step: MigrationStep = {
-  name: "007-set-landing@receiver",
+  name: "008-set-landing@receiver",
   description: "Point the Hydration receiver at the existing landing pool",
   action: async (ctx) => {
     const required = (k: string) => {
@@ -15,7 +15,7 @@ const step: MigrationStep = {
     // Same constant the source reads for setLanding — invariant 1 holds by construction.
     const landingAddress = required("HYDRATION_LANDING");
 
-    const receiverAddress = ctx.outputs["005-deploy-receiver"].proxyAddress;
+    const receiverAddress = ctx.outputs["006-deploy-receiver"].proxyAddress;
 
     return await setLanding({
       ...ctx.wallet.hydration,

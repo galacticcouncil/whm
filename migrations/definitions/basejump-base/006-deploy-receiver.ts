@@ -2,7 +2,7 @@ import type { MigrationStep } from "./types";
 import { deploy } from "../../actions/basejump-receiver/deploy";
 
 const step: MigrationStep = {
-  name: "005-deploy-receiver",
+  name: "006-deploy-receiver",
   description: "Deploy BasejumpReceiver UUPS proxy on Hydration",
   action: async (ctx) => {
     const required = (k: string) => {
