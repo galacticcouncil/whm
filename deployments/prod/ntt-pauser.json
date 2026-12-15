@@ -1,0 +1,23 @@
+{
+  "migration": "ntt-pauser",
+  "environment": "prod",
+  "startedAt": "2026-12-15T09:20:44.003Z",
+  "completedAt": "2026-12-15T09:20:53.545Z",
+  "steps": [
+    {
+      "name": "001-deploy-pauser",
+      "status": "completed",
+      "output": {
+        "implAddress": "0x0e07aa843e466983f6a7e5449ccfacf68fc7c257",
+        "implDeployTxHash": "0x7d63140d7c16471beb1134b4a6f021e636dc5e61c3735ab7aa66941bf2a50f3b",
+        "proxyAddress": "0xa49c12f22383ba1b5b17c3e55e65e71aa485ad40",
+        "deployTxHash": "0xa64d0b3f80337fa0eb15b50fc45af1606d4b23f0a274f47057cbdb056573b461",
+        "owner": "0xAA7e0000000000000000000000000000000AA7E1",
+        "members": "0x1ad9d16cE64De2dF5b556e1C0Cf58b8428e6CE66,0xEE922B84eFC5Ab7B27Bb33F3e9f774738c35b657,0x47B29959F6dF4bc02f00e08f01dCfC2df4e27369,0xB2927ffd2bbb0A73A317AB830e2dCCD5e30cb023,0xb8BE96D986897797D117987E4368640fFDf32BC9,0xBc96ec00952efA8f0E3E08B36Bf5096bCB877ACA,0xCcdb435892c9883656d0398b2b67023Ba1e11bdA"
+      },
+      "error": null,
+      "startedAt": "2026-12-15T09:20:44.004Z",
+      "completedAt": "2026-12-15T09:20:53.543Z"
+    }
+  ]
+}

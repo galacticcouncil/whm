@@ -1,0 +1,11 @@
+{
+  "contract": "ERC1967Proxy",
+  "address": "0xa49c12f22383ba1b5b17c3e55e65e71aa485ad40",
+  "deploymentTransaction": "0xa64d0b3f80337fa0eb15b50fc45af1606d4b23f0a274f47057cbdb056573b461",
+  "url": "https://hydration-explorer.neckwork.net/api/v2/contract/222222/0xa49c12f22383ba1b5b17c3e55e65e71aa485ad40",
+  "match": "exact_match",
+  "creationMatch": "exact_match",
+  "runtimeMatch": "exact_match",
+  "chainId": "222222",
+  "checkedAt": "2026-12-15T09:23:36.232Z"
+}

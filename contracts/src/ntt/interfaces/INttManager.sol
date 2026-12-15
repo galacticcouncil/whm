@@ -31,6 +31,15 @@ interface INttManager {
 
     function isPaused() external view returns (bool);
 
+    /// @notice Raised by `pause()` (and every guarded entry point) while the manager is paused.
+    error RequireContractIsNotPaused();
+
+    /// @notice Pauses transfers and inbound delivery. Owner or pauser only; reverts when already
+    ///         paused. Only the owner can unpause.
+    function pause() external;
+
+    function pauser() external view returns (address);
+
     function getCurrentOutboundCapacity() external view returns (uint256);
 
     /// @notice A transfer held by the inbound rate limiter.
