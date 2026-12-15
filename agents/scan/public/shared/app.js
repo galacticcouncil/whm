@@ -17,9 +17,8 @@ const HDX_LOGO = `<svg class="logo" viewBox="0 0 20 20" fill="currentColor" aria
  * names other pages the section owns, highlighted under it.
  */
 export const NAV = [
-  ["/transfers", "Transfers"],
-  ["/orders", "Orders"],
   ["/v2/trades", "Trades", "new", ["/v2/order"]],
+  ["/transfers", "Transfers"],
   ["/feeds", "Feeds"],
 ];
 

@@ -55,7 +55,7 @@ async function main(): Promise<void> {
   await app.register(cors, { origin: true });
 
   app.get("/api/health", async () => ({ ok: true, apps: APPS }));
-  app.get("/", async (_req, reply) => reply.redirect("/transfers"));
+  app.get("/", async (_req, reply) => reply.redirect("/v2/trades"));
 
   /**
    * Pass one request to an app, streamed: an event stream stays open for as long as the page does,
