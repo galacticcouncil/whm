@@ -43,12 +43,16 @@ contract BasejumpReceiverTest is Test, MockWormhole {
     }
 
     function _payload(uint256 amount) internal pure returns (bytes memory) {
+        return _payload(amount, 1);
+    }
+
+    function _payload(uint256 amount, uint64 transferSequence) internal pure returns (bytes memory) {
         return abi.encode(
             IBasejumpPayload.TransferPayload({
                 sourceAsset: address(0xA),
                 amount: amount,
                 recipient: bytes32(uint256(0xB0B)),
-                transferSequence: 1,
+                transferSequence: transferSequence,
                 data: ""
             })
         );
@@ -130,17 +134,32 @@ contract BasejumpReceiverTest is Test, MockWormhole {
         receiver.setAuthorizedEmitter(ETHEREUM, emitter);
         receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, _payload(1e6)));
         receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, _payload(2e6)));
-        assertEq(landing.delivered(), 2);
+
+        IBasejumpPayload.TransferPayload memory t = abi.decode(_payload(1e6), (IBasejumpPayload.TransferPayload));
+        t.recipient = bytes32(uint256(0xCAFE));
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, abi.encode(t)));
+        t.sourceAsset = address(0xB);
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, abi.encode(t)));
+        t.data = hex"01";
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, abi.encode(t)));
+        assertEq(landing.delivered(), 5);
     }
 
-    function testReplayKeyIsSequenceAndPayload() public {
+    /// @dev Another user's NTT transfer moved in the reorg, so the same transfer has a new NTT sequence.
+    function testReobservedWithOtherNttSequenceRefused() public {
         receiver.setAuthorizedEmitter(ETHEREUM, emitter);
-        bytes memory payload = _payload(1e6);
-        bytes memory vaa = _vaa(ETHEREUM, emitter, 7, 1, payload);
-        receiver.completeTransfer(vaa);
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, _payload(1e6, 1)));
 
-        assertTrue(receiver.processedVaas(keccak256(abi.encode(uint64(7), keccak256(payload)))));
-        assertFalse(receiver.processedVaas(keccak256(vaa)));
+        vm.expectRevert("VAA already processed");
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 2, _payload(1e6, 2)));
+        assertEq(landing.delivered(), 1);
+    }
+
+    function testEqualTransfersAtOtherSequencesDeliver() public {
+        receiver.setAuthorizedEmitter(ETHEREUM, emitter);
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 7, 1, _payload(1e6, 1)));
+        receiver.completeTransfer(_vaa(ETHEREUM, emitter, 8, 1, _payload(1e6, 2)));
+        assertEq(landing.delivered(), 2);
     }
 
     function testHashKeyedMessageStillRefused() public {

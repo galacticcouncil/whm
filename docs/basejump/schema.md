@@ -72,7 +72,7 @@ rail by its `basejump` app — see [spec.md](spec.md#relaying).
    completeTransfer(vaa)
         │
         ├─ parseAndVerifyVM ────────── fail ──► revert, VAA unconsumed
-        ├─ processedVaas[key]? ─────── seen ──► revert     key = (sequence, payload hash)
+        ├─ processedVaas[key]? ─────── seen ──► revert     key = (sequence, transfer)
         ├─ bound (chain, emitter)? ─── no ────► revert
         │
         ├─ processedVaas[key] = true

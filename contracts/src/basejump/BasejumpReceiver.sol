@@ -46,12 +46,15 @@ contract BasejumpReceiver is MessageReceiver, IBasejumpReceiver, IBasejumpPayloa
         super._onlyAuthorizedEmitter(chain, emitter);
     }
 
-    /// @dev A VAA re-signed after a source reorg keeps (sequence, payload) and is refused. A reorg
-    ///      that reorders transfers changes both and is not caught. Keys written as the VAA hash
-    ///      still refuse their VAA.
+    /// @dev A VAA re-signed after a source reorg keeps its sequence and transfer and is refused. The
+    ///      NTT sequence is left out: any transfer on the shared manager moves it. A reorg that
+    ///      reorders, drops or inserts the emitter's own transfers is not caught. Keys written as the
+    ///      VAA hash still refuse their VAA.
     function _replayKey(IWormhole.VM memory vm) internal view override returns (bytes32) {
         if (processedVaas[vm.hash]) revert MessageAlreadyProcessed(vm.sequence);
-        return keccak256(abi.encode(vm.sequence, keccak256(vm.payload)));
+        TransferPayload memory transfer = abi.decode(vm.payload, (TransferPayload));
+        transfer.transferSequence = 0;
+        return keccak256(abi.encode(vm.sequence, transfer));
     }
 
     // ─── Admin ───────────────────────────────────────────────────

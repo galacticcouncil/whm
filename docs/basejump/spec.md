@@ -101,8 +101,9 @@ forwarded.
 
 The receiver accepts one source: `setAuthorizedEmitter(chain, emitter)` binds a non-zero chain and
 emitter once and refuses every later call, and an unbound receiver refuses every message. Replay is
-keyed on `(sequence, keccak256(payload))` instead of the VAA hash, through `MessageReceiver`'s
-`_replayKey` hook. A VAA hash recorded before that key existed still refuses its VAA.
+keyed on the sequence and the payload without `transferSequence`, not the VAA hash, through
+`MessageReceiver`'s `_replayKey` hook. A VAA hash recorded before that key existed still refuses
+its VAA.
 
 ### Landing — `transfer(sourceAsset, amount, recipient)`
 
@@ -181,15 +182,15 @@ per-token.
 6. **Corridor isolation.** The receiver binds exactly one (chain, emitter), once.
 7. **Lane order.** Within a destination asset, payouts are paid in the order they were delivered.
 
-### Residual risk: a reorg that reorders transfers
+### Residual risk: a reorg that shifts basejump transfers
 
 The fast path is signed before the source chain finalizes (consistency 200 or 201). A reorg that
-re-includes a transfer in the same order produces a second VAA with the same sequence and payload;
-the replay key refuses it. A reorg that **reorders** transfers gives the re-included copy a new
-Wormhole sequence and a new NTT `transferSequence` inside its payload, so it hashes to a new key and
-both VAAs can be paid. Nothing on chain can tell the two apart at these consistency levels: the
-second payout comes out of the pool, and the settlement leg replenishes only the transfer the
-canonical chain kept. That is the price of a pre-finality fast path, bounded by the pool's float.
+re-includes the emitter's transfers in the same order produces a second VAA with the same sequence;
+the replay key refuses it, even when another NTT transfer on the manager moved and changed
+`transferSequence`. A reorg that **reorders, drops or inserts** the emitter's own transfers gives a
+re-included copy a new Wormhole sequence, so it hashes to a new key and both VAAs can be paid.
+Nothing on chain can tell the two apart at these consistency levels: the second payout comes out of
+the pool, and the settlement leg replenishes only the transfer the canonical chain kept. That is the price of a pre-finality fast path, bounded by the pool's float.
 
 ## Configuration
 
@@ -303,7 +304,7 @@ Split by what each layer can actually observe.
 | [`BasejumpEmitterTest`](../../contracts/test/basejump/BasejumpEmitterTest.sol) | fail-closed settlement, `SettlementRouteNotSet`, disarm-before-pull, delivery-price forwarding, no stale approval | mutation-checked: publishing before settling breaks it |
 | [`BasejumpLandingTest`](../../contracts/test/basejump/BasejumpLandingTest.sol) | pool accounting, per-asset lanes, `fulfillPending`, `removeHead`, authorization | `0x0401` mocked |
 | [`BasejumpLandingUpgradeTest`](../../contracts/test/basejump/BasejumpLandingUpgradeTest.sol) | upgrade from the single-queue layout keeps slots 0-5; refused while that queue holds entries | |
-| [`BasejumpReceiverTest`](../../contracts/test/basejump/BasejumpReceiverTest.sol) | bind once, unbound refuses, replay key on (sequence, payload), hash-keyed records still refuse | |
+| [`BasejumpReceiverTest`](../../contracts/test/basejump/BasejumpReceiverTest.sol) | bind once, unbound refuses, replay key on (sequence, transfer), hash-keyed records still refuse | |
 | [`BasejumpIntegrationTest`](../../contracts/test/integration/BasejumpIntegrationTest.sol) | emitter → receiver → landing, fee split, pool binding, atomicity, replay, queueing | `0x0401` is `vm.mockCall`'d, so **balances do not move here** |
 | [`_probeBasejumpDelivery`](../../chopsticks/probes/_probeBasejumpDelivery.ts) | real message core, real asset-44 precompile, real `0x0401` dispatch, real balance movement, replay, shortfall | Substrate fork |
 

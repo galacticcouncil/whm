@@ -8,9 +8,9 @@ import type { MigrationConfig } from "./types";
  *   001 deploy BasejumpReceiver implementation on Hydration
  *
  * The pinned receiver accepts exactly one (chain, emitter), bound once by `setAuthorizedEmitter`,
- * and keys replay on (sequence, payload hash), so a VAA re-signed after a same-order source reorg
- * is refused. A reorg that reorders transfers changes both and is not caught; see
- * docs/basejump/spec.md. Messages delivered before the upgrade keep their VAA-hash record.
+ * and keys replay on (sequence, transfer without its NTT sequence), so a VAA re-signed after a
+ * source reorg that kept the emitter's order is refused. A reorg that reorders, drops or inserts
+ * the emitter's transfers is not caught; see docs/basejump/spec.md. Messages delivered before the upgrade keep their VAA-hash record.
  * Storage is append-only: `sourceChain` follows `landing`, and is 0 on the live proxy, so the
  * bind runs exactly once.
  *
