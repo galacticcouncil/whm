@@ -230,14 +230,14 @@ technicalCommittee.propose(threshold,
 
 ### Fork probe: `chopsticks/probes/_probeNttPauser.ts`
 
-`npx tsx chopsticks/probes/_probeNttPauser.ts [--address <proxy>]` after
-`pnpm --filter @whm/contracts build`. Self-contained like the other TC probes. Motions are enacted
+`npx tsx chopsticks/probes/_probeNttPauser.ts`, against the deployed proxy
+`0xa49c12f22383ba1b5b17c3e55e65e71aa485ad40`. Self-contained like the other TC probes. Motions are enacted
 under a TC `Members` origin through a preimage and a scheduler entry; a seat's calls under its
 `Signed` origin the same way, because a papi-signed `EVM.call` fails `BadProof` on a fork.
 
-1. Print the live TC with each seat's EVM address and path. Deploy NttPauser with members = a test
-   EVM key plus the live TC, or take `--address` and add the test key with a `setMember` motion.
-   Top up the EmergencyAdmin's gas only if the live balance is short, and say so.
+1. Print the live TC with each seat's EVM address and path. Check the proxy's owner is the
+   EmergencyAdmin, and add the test key with a `setMember` motion. Top up the EmergencyAdmin's gas
+   only if the live balance is short, and say so.
 2. Enact the setup motion (**SIGN THIS** printed), then assert every manager's
    `pauser() == NttPauser` and owner unchanged.
 3. As a substrate TC seat: plain `evm.call` while unbound (outcome predicted from the `ETH\0`
@@ -253,7 +253,8 @@ under a TC `Members` origin through a preimage and a scheduler entry; a seat's c
 8. Check that every live TC seat is a member. If any is not, print (**SIGN THIS**) and enact a
    `setMember(seat, true)` motion for those seats.
 
-With `--address <prod proxy>` the printed setup motion is the real one.
+The setup, unpause and missing-seat motions target the deployed proxy, so their **SIGN THIS** call
+data is the real one.
 
 ### Docs to update
 
@@ -278,7 +279,7 @@ With `--address <prod proxy>` the printed setup motion is the real one.
    hydration-ntt.
 2. **User:** run the chopsticks probe; check the printed committee against `NTT_PAUSER_MEMBERS`.
 3. **User:** `npm run migrate:ntt-pauser prod` (deploys and verifies).
-4. **User:** re-run the probe with `--address <proxy>` and submit its setup **SIGN THIS**. The TC
+4. **User:** re-run the probe and submit its setup **SIGN THIS**. The TC
    proposes, votes and closes.
 5. **User:** confirm every manager's `pauser()` is the proxy. Run the first drill: `pause.ts
    --token <low-traffic token>`, then an unpause motion.

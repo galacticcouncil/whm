@@ -1,0 +1,11 @@
+{
+  "contract": "NttPauser",
+  "address": "0x0e07aa843e466983f6a7e5449ccfacf68fc7c257",
+  "deploymentTransaction": "0x7d63140d7c16471beb1134b4a6f021e636dc5e61c3735ab7aa66941bf2a50f3b",
+  "url": "https://hydration-explorer.neckwork.net/api/v2/contract/222222/0x0e07aa843e466983f6a7e5449ccfacf68fc7c257",
+  "match": "exact_match",
+  "creationMatch": "exact_match",
+  "runtimeMatch": "exact_match",
+  "chainId": "222222",
+  "checkedAt": "2026-12-15T09:23:20.355Z"
+}

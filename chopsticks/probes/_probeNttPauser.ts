@@ -2,8 +2,8 @@
  * PROBE (NttPauser): one Technical Committee seat pauses every Hydration NTT manager, on a fork of
  * live Hydration.
  *
- *   1. deploy NttPauser (owner = emergency admin, members = a test key + the live committee), or
- *      take an existing one with --address
+ *   1. the deployed NttPauser: owner is the emergency admin; a `setMember(test key, true)` motion
+ *      adds the test key
  *   2. enact the setup motion (every manager's `transferPauserCapability(pauser)`) and check every
  *      manager's pauser
  *   3. a SUBSTRATE seat pauses through `evm.call`: unbound and plain (gas from an account it never
@@ -21,25 +21,21 @@
  * fork).
  *
  * SIGN THIS: the setup, unpause and missing-seat motions print the `technicalCommittee.propose`
- * call a seat submits. Run with `--address <prod proxy>` and they are the real motions for it. The
- * contract cannot list its members, so a seat that left the committee is not detected here: remove
- * it with the same motion shape and `allowed = false`.
+ * call a seat submits; they target the deployed proxy, so they are the real motions. The contract
+ * cannot list its members, so a seat that left the committee is not detected here: remove it with
+ * the same motion shape and `allowed = false`.
  *
- *   pnpm --filter @whm/contracts build
  *   npx tsx chopsticks/probes/_probeNttPauser.ts
- *   npx tsx chopsticks/probes/_probeNttPauser.ts --address <NttPauser proxy>
  */
 import { AccountId, type PolkadotClient, type SS58String, type TypedApi } from "polkadot-api";
 import {
   bytesToHex,
   createPublicClient,
   decodeAbiParameters,
-  encodeDeployData,
   encodeFunctionData,
   getAddress,
   hexToBytes,
   http,
-  isAddress,
   pad,
   parseAbi,
   toEventSelector,
@@ -51,8 +47,6 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { hydration as hydrationDescriptors } from "@galacticcouncil/descriptors";
-
-import { forgeArtifact } from "@whm/common/evm/artifacts";
 
 import { configs } from "../lib/configs";
 import { spawnForks, teardownForks, type Network } from "../lib/network";
@@ -100,7 +94,6 @@ const WETH = "0x0000000000000000000000000000000100000014" as Hex;
 const CHAIN_ETHEREUM = 2;
 const AMOUNT = 10n ** 16n; // 0.01 WETH, no dust at 8 trimmed decimals
 
-const DEPLOYER_PK = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as Hex;
 const MEMBER_PK = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as Hex;
 
 /** A seat's `pause([manager])` through the pauser: the pauser's checks plus one manager SSTORE. */
@@ -128,9 +121,8 @@ const PAUSER_ABI = parseAbi([
 const PAUSED = toEventSelector("Paused(address,uint256,uint256,uint256)");
 const NOT_PAUSED = toFunctionSelector("RequireContractIsNotPaused()");
 
-const ADDRESS_FLAG = process.argv.indexOf("--address");
-const EXISTING = ADDRESS_FLAG >= 0 ? process.argv[ADDRESS_FLAG + 1] : undefined;
-if (EXISTING !== undefined && !isAddress(EXISTING)) throw new Error(`--address: invalid ${EXISTING}`);
+/** The NttPauser proxy the `ntt-pauser` migration deployed (deployments/prod/ntt-pauser.json). */
+const PAUSER = getAddress("0xa49c12f22383ba1b5b17c3e55e65e71aa485ad40");
 
 // ─── Helpers ─────────────────────────────────────────────────────
 
@@ -522,16 +514,14 @@ async function main(): Promise<void> {
     };
 
     // ── accounts ──
-    const deployer = new EthClient(hydration, privateKeyToAccount(DEPLOYER_PK), { chainId: 222222 });
     const member = new EthClient(hydration, privateKeyToAccount(MEMBER_PK), { chainId: 222222 });
     const fund = (a: Address) => ({
       System: [[[ss58Of(truncatedAccountOf(a))], { providers: 1, data: { free: 10n ** 18n } }]],
       Tokens: [[[ss58Of(truncatedAccountOf(a)), WETH_ASSET_ID], { free: 10n ** 21n }]],
     });
     await hydration.setStorage({
-      System: { Account: [...fund(deployer.address).System, ...fund(member.address).System] },
-      Tokens: { Accounts: [...fund(deployer.address).Tokens, ...fund(member.address).Tokens] },
-      EVMAccounts: { ContractDeployer: [[[deployer.address], true]] },
+      System: { Account: fund(member.address).System },
+      Tokens: { Accounts: fund(member.address).Tokens },
     });
 
     // ── emergency admin gas: a precondition, not a motion leg ──
@@ -543,36 +533,12 @@ async function main(): Promise<void> {
       await hydration.setStorage({ Tokens: { Accounts: [[[adminAccount, WETH_ASSET_ID], { free: ADMIN_GAS_TOPUP }]] } });
     }
 
-    // ── 1. NttPauser ──
-    console.log(`\n── 1. NttPauser ──`);
-    let pauser: Address;
-    if (EXISTING) {
-      pauser = getAddress(EXISTING);
-      console.log(`   existing ${pauser}`);
-      await motion("setMember(test key, true)", [setMemberLeg(pauser, member.address, true)]);
-    } else {
-      const artifact = forgeArtifact("NttPauser");
-      const proxy = forgeArtifact("ERC1967Proxy");
-      const impl = await deployer.signDeploy(artifact.bytecode.object, 4_000_000n);
-      const init = encodeFunctionData({
-        abi: artifact.abi,
-        functionName: "initialize",
-        args: [EMERGENCY_ADMIN, [member.address, ...seats.map((s) => s.evm)]],
-      });
-      const deployed = await deployer.signDeploy(
-        encodeDeployData({ abi: proxy.abi, bytecode: proxy.bytecode.object, args: [impl.address, init] }),
-        4_000_000n,
-      );
-      const evs = await eventsAt(hydration, (await deployer.sendBatch([impl.rawTx, deployed.rawTx])).blockHash);
-      if (evs.filter((e) => evName(e) === "Ethereum.Executed").length !== 2 || !checkIfEthereumExecuted(evs)) {
-        logEvents(evs);
-        throw new Error("NttPauser deploy failed");
-      }
-      pauser = deployed.address;
-      console.log(`   implementation ${impl.address}\n   proxy          ${pauser}`);
-    }
+    // ── 1. the deployed NttPauser ──
+    const pauser = PAUSER;
+    console.log(`\n── 1. NttPauser ${pauser} ──`);
     const owner = await retry(() => pub.readContract({ address: pauser, abi: PAUSER_ABI, functionName: "owner" }));
     record("owner is the emergency admin", getAddress(owner) === EMERGENCY_ADMIN);
+    await motion("setMember(test key, true)", [setMemberLeg(pauser, member.address, true)]);
 
     const before = await readManagers(pub as never, MANAGERS);
     const livePaused = before.filter((m) => m.paused).map((m) => m.manager);
