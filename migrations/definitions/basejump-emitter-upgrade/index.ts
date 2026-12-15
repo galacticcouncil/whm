@@ -18,6 +18,8 @@ import type { MigrationConfig } from "./types";
  * the consistency level is the implementation's constructor argument, a literal 200 here.
  * Step 002 fails until the Safe transaction has enacted; run the migration again after it.
  *
+ * ORDER: before basejump-landing-lanes, which relies on this minimum.
+ *
  * Required PK env vars:
  *   PK_ETHEREUM — Ethereum deployer
  *

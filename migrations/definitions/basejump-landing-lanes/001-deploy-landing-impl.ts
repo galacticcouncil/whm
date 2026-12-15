@@ -32,6 +32,11 @@ const step: MigrationStep = {
 
     const initCalldata = encodeFunctionData({ abi: landingAbi, functionName: "initializeLanes" });
     const out = await deployImpl({ ...ctx.wallet.hydration, proxy, receiver, initCalldata });
+    await publicClient.call({
+      account: out.proxyOwner as `0x${string}`,
+      to: proxy,
+      data: out.upgradeCalldata as `0x${string}`,
+    });
 
     console.log(`\n  Governance call for the proxy owner (${out.proxyOwner}):`);
     console.log(`    to:   ${out.proxyAddress}`);

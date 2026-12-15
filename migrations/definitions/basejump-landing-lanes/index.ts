@@ -24,7 +24,12 @@ import type { MigrationConfig } from "./types";
  *
  * Step 001 records the exact EVM calldata (`upgradeCalldata`, to = the proxy).
  *
- * ORDER: enact the motion only after both of these are deployed:
+ * ORDER: enact the motion only after basejump-emitter-upgrade (its step 002 passes). A queued payout
+ * below the existential deposit blocks its lane, and the emitter's minimum is what keeps one out.
+ * VAAs signed before that upgrade never expire, so list the emitter's VAAs on Wormholescan: every one
+ * below the deposit (0.01 USDC) must be delivered first, after sending its recipient the deposit.
+ *
+ * It also needs both of these deployed:
  *   - the basejump relayer that calls `fulfillPending(destAsset)`. The upgrade removes
  *     `fulfillPending()`, so an older relayer cannot pay a queued payout.
  *   - the scan indexer that keys queued payouts on (landing, destAsset, id). Ids restart per lane,

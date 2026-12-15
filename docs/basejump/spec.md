@@ -265,11 +265,17 @@ motion only after the `basejump` relayer that calls `fulfillPending(destAsset)` 
 indexer that keys queued payouts on `(landing, destAsset, id)` are deployed. The upgrade removes
 `fulfillPending()`, so an older relayer cannot pay a queued payout; and ids restart per lane, so an
 indexer keyed on `(landing, id)` would merge a EURC and a USDC payout with the same id and could
-show a user another payout's state. Two more upgrades
-sit beside it: [`basejump-receiver-upgrade`](../../migrations/definitions/basejump-receiver-upgrade/)
+show a user another payout's state.
+
+Two more upgrades sit beside it: [`basejump-receiver-upgrade`](../../migrations/definitions/basejump-receiver-upgrade/)
 binds the live receiver to the Ethereum emitter inside the TC's upgrade call, and
 [`basejump-emitter-upgrade`](../../migrations/definitions/basejump-emitter-upgrade/) records the
 Ethereum TC Safe's `upgradeToAndCall(impl, setMinNetAmount(USDC, 1_000_000))`.
+
+Enact the emitter upgrade before the lanes. A payout below the existential deposit that queues behind
+a held head can never be paid and blocks its lane until `removeHead`; the emitter's minimum keeps it
+out, but not for VAAs signed before the upgrade, which never expire. Before the lanes motion, check
+that the emitter has no undelivered VAA below the deposit.
 
 **The authorization in step 3 is the go-live switch.** Until it lands, a delivered VAA reverts at
 `onlyAuthorizedBridge`, `processedVaas[hash]` rolls back, and the relay retries — so steps 1–2 are
