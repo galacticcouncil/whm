@@ -43,8 +43,8 @@ const transferPayload = parseAbiParameters(
 
 /**
  * Relays Basejump fast-path VAAs into Hydration. Each corridor's emitter publishes a net payout
- * instruction; its own BasejumpReceiver verifies the emitter and pays out of the shared landing in
- * one call. A landing revert unwinds the VAA, so a retry is always safe.
+ * instruction; its own BasejumpReceiver verifies the emitter and pays out of the corridor's landing
+ * in one call. A landing revert unwinds the VAA, so a retry is always safe.
  *
  * A landing short of float queues the payout instead. The same wallet then pays queued payouts as
  * soon as the pool covers them (payouts.ts), after every delivery and on a timer.
