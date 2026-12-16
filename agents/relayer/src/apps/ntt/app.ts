@@ -8,6 +8,7 @@ import { createApp } from "../../engine/app";
 import { onEmitter } from "../../engine/emitter";
 import { isForManager, isNttTransfer } from "../../engine/ntt";
 import { createQueue } from "../../engine/queue";
+import { assertSuccess } from "../../engine/receipt";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
 
@@ -56,11 +57,13 @@ async function start(): Promise<void> {
       return next();
     }
 
-    await queue.add({
-      label: `${route.token} transfer`,
+    const label = `${route.token} transfer`;
+    const receipt = await queue.add({
+      label,
       logger: log,
-      submit: (n) => receiveMessage(clients, transceiverAbi, route.transceiver, vaa.bytes, n),
+      submit: (n, fees) => receiveMessage(clients, transceiverAbi, route.transceiver, vaa.bytes, n, { fees }),
     });
+    assertSuccess(receipt, label);
     return next();
   }
 

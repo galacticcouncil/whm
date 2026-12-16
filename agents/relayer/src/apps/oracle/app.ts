@@ -7,6 +7,7 @@ import { hydrationClients, receiveMessage } from "../../clients/hydration";
 import { createApp } from "../../engine/app";
 import { onEmitter } from "../../engine/emitter";
 import { createQueue } from "../../engine/queue";
+import { assertSuccess } from "../../engine/receipt";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
 
@@ -42,11 +43,13 @@ async function start(): Promise<void> {
       sequence: vaa.sequence.toString(),
     });
 
-    await queue.add({
-      label: `${route.source} oracle`,
+    const label = `${route.source} oracle`;
+    const receipt = await queue.add({
+      label,
       logger: log,
-      submit: (n) => receiveMessage(clients, receiverAbi, route.receiver, vaa.bytes, n),
+      submit: (n, fees) => receiveMessage(clients, receiverAbi, route.receiver, vaa.bytes, n, { fees }),
     });
+    assertSuccess(receipt, label);
     return next();
   }
 

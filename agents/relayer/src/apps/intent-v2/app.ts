@@ -18,10 +18,12 @@ import {
   transferTo,
 } from "../../engine/ntt";
 import { createQueue } from "../../engine/queue";
+import { assertSuccess } from "../../engine/receipt";
 import { isDone, revertName } from "../../engine/revert";
 import { parseVaa } from "../../engine/vaa";
 import logger from "../../logger";
 import type { Next, ParsedVaa, RelayerCtx } from "../../types";
+import { feeParams, type FeeOverrides } from "../../utils/fees";
 
 import { forwarderAbi } from "./abi";
 import { alerts } from "./alerts";
@@ -180,7 +182,7 @@ async function start(): Promise<void> {
    * Deliver a settlement and forward it, in one call. Simulated first so a revert surfaces as a
    * named error before a nonce is spent.
    */
-  async function forward(nttVaa: Buffer, fee: bigint, nonce: number) {
+  async function forward(nttVaa: Buffer, fee: bigint, nonce: number, fees?: FeeOverrides) {
     const args = orderArgs(nttVaa, fee);
 
     await eth.simulateContract({
@@ -199,6 +201,7 @@ async function start(): Promise<void> {
       nonce,
       chain: mainnet,
       account,
+      ...(fees ? feeParams(fees) : {}),
     });
   }
 
@@ -226,11 +229,12 @@ async function start(): Promise<void> {
     );
     sent.set(sequence, Date.now());
     try {
-      await queue.add({
+      const receipt = await queue.add({
         label: `order ${sequence}`,
         logger: log,
-        submit: (n) => forward(vaa.bytes, fee, n),
+        submit: (n, fees) => forward(vaa.bytes, fee, n, fees),
       });
+      assertSuccess(receipt, `order ${sequence}`);
     } catch (e) {
       sent.delete(sequence);
       throw e;

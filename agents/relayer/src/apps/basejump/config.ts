@@ -63,9 +63,6 @@ export const QUEUED_PAYOUT_POLL_MS = positiveMs("QUEUED_PAYOUT_POLL_SECONDS", 60
  */
 export const QUEUED_PAYOUT_ALERT_MS = positiveMs("QUEUED_PAYOUT_ALERT_MINUTES", 30, 60_000);
 
-/** How long a pass waits for its own `fulfillPending` receipt before leaving it to the next one. */
-export const QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS = 120_000;
-
 /**
  * The most payouts one keeper round sends before it stops and leaves the rest to the next one. After a
  * confirmed `fulfillPending` the round continues with the new head, so a funded backlog clears in
