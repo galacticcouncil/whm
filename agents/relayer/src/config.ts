@@ -129,6 +129,20 @@ export function privateKeyBase(): `0x${string}` {
 }
 
 /**
+ * ntt-base's Base key, from `PRIVKEY_NTT_BASE`. Refused when it is psm-base's `PRIVKEY_BASE`: two
+ * processes on one wallet take each other's nonces.
+ *
+ * @returns The key, 0x-prefixed.
+ * @throws When unset, not 32 bytes of hex, or equal to `PRIVKEY_BASE`.
+ */
+export function privateKeyNttBase(): `0x${string}` {
+  const key = parsePrivateKey("PRIVKEY_NTT_BASE", req("PRIVKEY_NTT_BASE").trim());
+  const psm = process.env.PRIVKEY_BASE?.trim().toLowerCase().replace(/^0x/, "");
+  if (psm && `0x${psm}` === key) throw new Error("PRIVKEY_NTT_BASE must differ from PRIVKEY_BASE");
+  return key;
+}
+
+/**
  * Read a chain's RPC from `RPC_<CHAIN>`, matching the migrations' env convention.
  *
  * @param chain Chain name, lowercase.

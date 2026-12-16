@@ -218,6 +218,31 @@ services:
       labels:
         swarmpit.service.deployment.autoredeploy: 'true'
 
+  app-ntt-base:
+    image: galacticcouncil/relayer:latest
+    command: [node, ntt-base/app.js]
+    environment:
+      # Its own Base wallet: the app refuses PRIVKEY_BASE's value, since two processes on one
+      # wallet take each other's nonces.
+      PRIVKEY_NTT_BASE: FILL THIS KEY ALWAYS
+      RPC_BASE: https://mainnet.base.org
+      # The Hydration EURC transceiver's last sequence already delivered on Base; read only on
+      # this namespace's first run.
+      FROM_SEQ_HYDRATION: FILL THIS SEQUENCE ALWAYS
+      NTT_BASE_GRACE_SECONDS: '900'
+      DISCORD_WEBHOOK_URL: MAYBE FILL THIS URL OR REMOVE IT
+      GAS_WARN_MULTIPLIER: '50'
+      REDIS_HOST: redis
+      SPY_ENDPOINT: spy:7073
+      WORMHOLE_API_KEY: MAYBE FILL THIS KEY OR REMOVE IT
+    networks:
+      - default
+    logging:
+      driver: json-file
+    deploy:
+      labels:
+        swarmpit.service.deployment.autoredeploy: 'true'
+
   redis:
     image: redis:latest
     volumes:

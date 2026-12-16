@@ -16,6 +16,25 @@ Redeems NTT transfers **into Hydration** from Ethereum, Base, Solana, and Sui. W
 deployed origin transceivers ([routes.ts](src/apps/ntt/routes.ts)) and submits each transfer VAA to
 that route's Hydration transceiver.
 
+### `ntt-base`
+
+A backstop for NTT transfers **from Hydration to Base** (EURC, [routes.ts](src/apps/ntt-base/routes.ts)).
+The user's own claim or the Wormhole Executor normally delivers first; this delivers what nobody did
+within `NTT_BASE_GRACE_SECONDS` of the VAA's timestamp.
+
+- Reads the Base transceiver's `isVAAConsumed`, the manager's `isMessageExecuted` and its inbound
+  queue, all at one block. Done: nothing is sent. Open: `receiveMessage`. Queued under the manager's
+  inbound rate limit: `completeInboundQueuedTransfer` once the limit's duration has passed.
+- The manager's `TransferRedeemed` in the receipt is the verdict; anything else is retried.
+- A consumed VAA counts as done only because the Base manager's threshold is 1 (one transceiver), so
+  consuming it executes the transfer in the same transaction.
+- A transfer not yet due (inside the grace period or the rate-limit delay) is retried when it is due,
+  plus one minute: with a 900 s grace the first real attempt comes about 16 minutes after the
+  transfer. Other failures back off 2, 4, 8, 16, then 30 min, 50 attempts (about 23 h); the last one
+  alerts `DISCORD_WEBHOOK_URL`.
+- Its own Base wallet, `PRIVKEY_NTT_BASE`: it refuses to start when that equals a `PRIVKEY_BASE` set
+  beside it. `FROM_SEQ_HYDRATION` and `NTT_BASE_GRACE_SECONDS` (0 to 86400) are required.
+
 ### `ntt-near`
 
 Completes UTXO withdrawals **from Hydration on NEAR** ([withdraw](../../docs/near-utxo/withdraw/spec.md)).
@@ -235,8 +254,10 @@ caps are constants in each app's `config.ts` and `routes.ts`.
 | `RPC_HYDRATION`       | Hydration EVM RPC (chain `222222`); `psm-base` reads the books over it | `https://hydration-rpc.n.dwellir.com` |
 | `RPC_ETHEREUM`        | Ethereum RPC (`intent`, `intent-v2` only)         | `https://eth.llamarpc.com`            |
 | `RPC_ROBINHOOD`       | Robinhood Chain RPC (`oracle-robinhood` only)     | `https://rpc.mainnet.chain.robinhood.com` |
-| `RPC_BASE`            | Base RPC (`psm-base` only); must serve `eth_getLogs`, which `mainnet.base.org` refuses | Required (`psm-base`) |
+| `RPC_BASE`            | Base RPC (`psm-base`, `ntt-base`); `psm-base` needs one that serves `eth_getLogs`, which `mainnet.base.org` refuses | Required (`psm-base`); `https://mainnet.base.org` (`ntt-base`) |
 | `PRIVKEY_BASE`        | Base signing key (`psm-base` only)                | Required                              |
+| `PRIVKEY_NTT_BASE`    | Base signing key (`ntt-base` only); not `PRIVKEY_BASE`'s value | Required                   |
+| `NTT_BASE_GRACE_SECONDS` | Backstop delay before `ntt-base` acts on a VAA (0-86400 s) | Required                   |
 | `RPC_NEAR`            | NEAR RPC (`ntt-near` only)                        | `https://free.rpc.fastnear.com`       |
 | `NEAR_ACCOUNT_ID`     | NEAR signing account (`ntt-near` only)            | Required                              |
 | `NEAR_PRIVKEY`        | Its `ed25519:` secret key (`ntt-near` only)       | Required                              |
@@ -296,7 +317,7 @@ The type check is `tsc -p agents/relayer --noEmit` from the repo root; it covers
 ## Production
 
 ```bash
-pnpm --filter @whm/relayer build        # → dist/{ntt,ntt-near,oracle,oracle-robinhood,intent,basejump,psm-hydration,psm-base}/app.js
+pnpm --filter @whm/relayer build        # → dist/{ntt,ntt-base,ntt-near,oracle,oracle-robinhood,intent,basejump,psm-hydration,psm-base}/app.js
 pnpm --filter @whm/relayer start:oracle
 pnpm --filter @whm/relayer docker:up
 ```
@@ -328,7 +349,7 @@ safe sequence  {name}:missedVaasV3:safeSequence:{chain}:{emitter}
 
 Renaming orphans that state. The missed-VAA worker then falls back to the `FROM_SEQUENCE` floors and
 rescans — replaying a backlog, or silently skipping everything before the floor. Each app's
-`config.ts` carries the name already in Redis (`hydration-ntt-relayer`, `oracle-relayer`,
+`config.ts` carries the name already in Redis (`hydration-ntt-relayer`, `ntt-base-relayer`, `oracle-relayer`,
 `intent-relayer`, `basejump-relayer`, `psm-hydration-relayer`, `psm-base-relayer`); `APP_NAME`
 overrides it, which is only for running a second deployment beside the live one. Do not rename to
 tidy up.
