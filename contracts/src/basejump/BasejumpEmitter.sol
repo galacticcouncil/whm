@@ -17,7 +17,7 @@ import {INttManager} from "../ntt/interfaces/INttManager.sol";
 /// @notice Funds move on two rails between exactly two chains:
 ///
 ///           SETTLEMENT  nttManagerFor[asset].transfer(gross, 73, landing)
-///           FAST PATH   wormhole.publishMessage(net, consistency 200)
+///           FAST PATH   wormhole.publishMessage(net, CONSISTENCY_LEVEL)
 ///
 ///         The settlement replenishes the pool the fast path pays out of; the difference between
 ///         the two legs is `assetFee`, which accrues in the landing.
@@ -32,8 +32,12 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     using SafeERC20 for IERC20;
 
     uint16 public constant DEST_CHAIN_ID = HydrationConsts.WORMHOLE_CHAIN_ID;
-    
+
     uint8 public constant CONSISTENCY_INSTANT = 200;
+    uint8 public constant CONSISTENCY_SAFE = 201;
+
+    /// @notice Level every fast-path message is published at; fixed per implementation.
+    uint8 public immutable CONSISTENCY_LEVEL;
 
     IWormhole public wormhole;
     address public owner;
@@ -48,7 +52,12 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     /// @notice Source asset → the NTT manager that settles it.
     mapping(address => address) public nttManagerFor;
 
+    /// @notice Smallest net payout per source asset, so a payout always clears the destination
+    ///         asset's existential deposit on Hydration.
+    mapping(address => uint256) public minNetAmount;
+
     error NotOwner();
+    error UnsupportedConsistencyLevel(uint8 level);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -57,7 +66,13 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
     // ─── Init ────────────────────────────────────────────────────
 
-    constructor() {
+    /// @param consistencyLevel_ CONSISTENCY_INSTANT or CONSISTENCY_SAFE; other levels change what the
+    ///        guardians wait for.
+    constructor(uint8 consistencyLevel_) {
+        if (consistencyLevel_ != CONSISTENCY_INSTANT && consistencyLevel_ != CONSISTENCY_SAFE) {
+            revert UnsupportedConsistencyLevel(consistencyLevel_);
+        }
+        CONSISTENCY_LEVEL = consistencyLevel_;
         _disableInitializers();
     }
 
@@ -81,6 +96,7 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
         address manager = nttManagerFor[asset];
         if (manager == address(0)) revert SettlementRouteNotSet(asset);
+        if (minNetAmount[asset] == 0) revert MinNetAmountNotSet(asset);
 
         // Balance delta, not `amount`: a fee-on-transfer asset settles and pays out what arrived.
         uint256 balanceBefore = IERC20(asset).balanceOf(address(this));
@@ -124,11 +140,14 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     ) internal returns (uint64 messageSequence) {
         uint256 fee = quoteFee(sourceAsset);
         if (amount <= fee) revert AmountTooLowForFee(amount, fee);
+        uint256 net = amount - fee;
+        uint256 min = minNetAmount[sourceAsset];
+        if (net < min) revert AmountBelowMinimum(net, min);
 
         bytes memory payload = abi.encode(
             TransferPayload({
                 sourceAsset: sourceAsset,
-                amount: amount - fee,
+                amount: net,
                 recipient: recipient,
                 transferSequence: transferSequence,
                 data: data
@@ -136,7 +155,7 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
         );
 
         messageSequence =
-            wormhole.publishMessage{value: wormhole.messageFee()}(emitterNonce, payload, CONSISTENCY_INSTANT);
+            wormhole.publishMessage{value: wormhole.messageFee()}(emitterNonce, payload, CONSISTENCY_LEVEL);
         emitterNonce++;
 
         emit BridgeInitiated(
@@ -164,5 +183,10 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
     function setAssetFee(address asset, uint256 fee) external onlyOwner {
         assetFee[asset] = fee;
+    }
+
+    function setMinNetAmount(address asset, uint256 min) external onlyOwner {
+        if (min == 0) revert ZeroMinNetAmount();
+        minNetAmount[asset] = min;
     }
 }

@@ -23,3 +23,12 @@ export const ROUTES: BasejumpRoute[] = [
     receiver: "0x35bf3a1b9ac564c8f66c97cea1ee410cd3f97c8a",
   },
 ];
+
+/** Hydration's ERC-20 precompile for a registry asset id. */
+const hydrationAsset = (id: number): Address => `0x${(0x1_0000_0000 + id).toString(16).padStart(40, "0")}`;
+
+/** The landing's destination assets, one payout lane each. */
+export const ASSETS: Record<string, Address> = {
+  USDC: hydrationAsset(21),
+  EURC: hydrationAsset(44),
+};

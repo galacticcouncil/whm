@@ -66,7 +66,8 @@ event TransferExecuted(
 )
 ```
 
-**`TransferQueued`** — pool short, queued for later.
+**`TransferQueued`** — the asset's lane was non-empty or the pool short; queued at the lane's tail.
+`id` counts per destination asset, so key a queued payout on `(landing, destAsset, id)`.
 
 ```solidity
 event TransferQueued(
@@ -90,6 +91,18 @@ event PendingTransferFulfilled(
 )
 ```
 
+**`PendingTransferRemoved`** — the owner dropped an unpayable head; settled off-queue.
+
+```solidity
+event PendingTransferRemoved(
+    uint256 indexed id,
+    address indexed sourceAsset,
+    address destAsset,
+    bytes32 recipient,
+    uint256 amount
+)
+```
+
 ## Transfer lifecycle
 
 `TransferProcessed` and the landing's outcome event are emitted in the **same transaction** —
@@ -98,11 +111,12 @@ delivery is one atomic call on Hydration, so they never appear apart. Ordering:
 1. `BridgeInitiated` on the source — transfer started
 2. `TransferProcessed` on Hydration — fast-path VAA verified
 3. `TransferExecuted` **or** `TransferQueued`, same tx as (2) — delivery outcome
-4. (if queued) `PendingTransferFulfilled` — delivered after settlement replenished the pool
+4. (if queued) `PendingTransferFulfilled` — delivered after settlement replenished the pool, or
+   `PendingTransferRemoved` — dropped by the owner
 
 A revert anywhere in (2)–(3) unwinds both, so a `TransferProcessed` without an outcome event in the
 same transaction cannot happen. `TransferQueued` is the case to alarm on: the VAA is consumed and
-nothing drains the queue automatically.
+nothing on chain drains a lane.
 
 ## Correlation
 
@@ -121,6 +135,7 @@ nothing drains the queue automatically.
 | `completed` | `TransferExecuted` seen                          |
 | `queued`    | `TransferQueued` seen                            |
 | `fulfilled` | `PendingTransferFulfilled` seen (after `queued`) |
+| `removed`   | `PendingTransferRemoved` seen (after `queued`)   |
 
 ## Notes
 

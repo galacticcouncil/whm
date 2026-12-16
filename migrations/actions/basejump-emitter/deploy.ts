@@ -3,14 +3,20 @@ import { encodeFunctionData } from "viem";
 import type { ifs } from "@whm/common/evm";
 import { forgeArtifact } from "@whm/common/evm/artifacts";
 import type { WalletContext } from "../types";
+import { deployImpl } from "./deployImpl";
 
 import emitterJson from "../../../contracts/out/BasejumpEmitter.sol/BasejumpEmitter.json";
 
 const erc1967ProxyJson = forgeArtifact("ERC1967Proxy");
 
+/** Wormhole consistency levels the emitter's constructor accepts: instant or safe. */
+export type FastPathConsistency = 200 | 201;
+
 export type DeployParams = WalletContext & {
   wormholeId: number;
   wormholeCore: `0x${string}`;
+  /** Implementation constructor argument; every upgrade chooses it again. */
+  consistencyLevel: FastPathConsistency;
   proxy?: `0x${string}`;
 };
 
@@ -19,24 +25,14 @@ export type DeployResult = {
   proxyAddress: string;
   ownerAddress: string;
   wormholeId: string;
+  consistencyLevel: string;
 };
 
 export async function deploy(params: DeployParams): Promise<DeployResult> {
   const { publicClient, walletClient, account, wormholeCore, wormholeId, proxy } = params;
-  const { abi, bytecode } = emitterJson as ifs.ContractArtifact;
+  const { abi } = emitterJson as ifs.ContractArtifact;
 
-  const implHash = await walletClient.deployContract({
-    abi,
-    bytecode: bytecode.object,
-    args: [],
-  });
-
-  const implReceipt = await publicClient.waitForTransactionReceipt({ hash: implHash });
-  if (!implReceipt.contractAddress) {
-    throw new Error("Implementation deployment failed — no contract address.");
-  }
-
-  const implAddress = implReceipt.contractAddress;
+  const { implAddress, consistencyLevel } = await deployImpl(params);
 
   if (proxy) {
     const upgradeHash = await walletClient.writeContract({
@@ -52,6 +48,7 @@ export async function deploy(params: DeployParams): Promise<DeployResult> {
       proxyAddress: proxy,
       ownerAddress: account.address,
       wormholeId: String(wormholeId),
+      consistencyLevel,
     };
   }
 
@@ -79,5 +76,6 @@ export async function deploy(params: DeployParams): Promise<DeployResult> {
     proxyAddress: proxyReceipt.contractAddress,
     ownerAddress: account.address,
     wormholeId: String(wormholeId),
+    consistencyLevel,
   };
 }

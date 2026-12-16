@@ -40,6 +40,8 @@ contract BasejumpLandingTest is Test {
     BasejumpLanding public basejumpLanding;
     MockERC20 public usdc;
     MockERC20 public sourceUsdc;
+    MockERC20 public eurc;
+    MockERC20 public sourceEurc;
 
     address public bridge = makeAddr("bridge");
     address public recipientAddr = makeAddr("recipient");
@@ -54,6 +56,8 @@ contract BasejumpLandingTest is Test {
     function setUp() public {
         usdc = new MockERC20();
         sourceUsdc = new MockERC20();
+        eurc = new MockERC20();
+        sourceEurc = new MockERC20();
 
         // Convert address to bytes32 (right-padded, so we put address in low bits)
         recipient = bytes32(uint256(uint160(recipientAddr)));
@@ -67,6 +71,7 @@ contract BasejumpLandingTest is Test {
 
         basejumpLanding.setAuthorizedBridge(bridge, true);
         basejumpLanding.setDestAsset(address(sourceUsdc), address(usdc));
+        basejumpLanding.setDestAsset(address(sourceEurc), address(eurc));
 
         usdc.mint(address(basejumpLanding), POOL_AMOUNT);
 
@@ -153,110 +158,185 @@ contract BasejumpLandingTest is Test {
         vm.prank(bridge);
         basejumpLanding.transfer(address(sourceUsdc), overAmount, recipient, "");
 
-        // Pool untouched
         assertEq(usdc.balanceOf(address(basejumpLanding)), POOL_AMOUNT);
-        // Pending transfer stored
-        (address srcAsset, uint256 amount, bytes32 rec) = basejumpLanding.pendingTransfers(0);
+        (address srcAsset, uint128 amount, bytes32 rec) = basejumpLanding.payouts(address(usdc), 0);
         assertEq(srcAsset, address(sourceUsdc));
         assertEq(amount, overAmount);
         assertEq(rec, recipient);
-        assertEq(basejumpLanding.pendingTail(), 1);
-        assertEq(basejumpLanding.pendingHead(), 0);
+        (uint64 head, uint64 tail) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 0);
+        assertEq(tail, 1);
     }
 
-    // ─── Pending Transfers ────────────────────────────────────────
+    function testTransferRevertsAmountTooLarge() public {
+        uint256 amount = uint256(type(uint128).max) + 1;
+
+        vm.prank(bridge);
+        vm.expectRevert(abi.encodeWithSelector(IBasejumpLanding.AmountTooLarge.selector, amount));
+        basejumpLanding.transfer(address(sourceUsdc), amount, recipient, "");
+    }
+
+    // ─── Lanes ────────────────────────────────────────────────────
+
+    function _queue(MockERC20 source, uint256 amount) internal {
+        vm.prank(bridge);
+        basejumpLanding.transfer(address(source), amount, recipient, "");
+    }
 
     function testFulfillPending() public {
         uint256 overAmount = POOL_AMOUNT + 1e6;
-
-        // Queue a transfer
-        vm.prank(bridge);
-        basejumpLanding.transfer(address(sourceUsdc), overAmount, recipient, "");
-
-        // Replenish the pool (simulates slow bridge settlement)
+        _queue(sourceUsdc, overAmount);
         usdc.mint(address(basejumpLanding), 10e6);
 
-        // Fulfill
+        vm.expectCall(DISPATCH_PRECOMPILE, bytes(""));
         vm.expectEmit(true, true, true, true);
         emit IBasejumpLanding.PendingTransferFulfilled(0, address(sourceUsdc), address(usdc), recipient, overAmount);
+        basejumpLanding.fulfillPending(address(usdc));
 
-        basejumpLanding.fulfillPending();
-
-        // Pending transfer deleted, head advanced
-        (address srcAsset,,) = basejumpLanding.pendingTransfers(0);
+        (address srcAsset,,) = basejumpLanding.payouts(address(usdc), 0);
         assertEq(srcAsset, address(0));
-        assertEq(basejumpLanding.pendingHead(), 1);
-    }
-
-    function testFulfillPendingCallsDispatch() public {
-        uint256 overAmount = POOL_AMOUNT + 1e6;
-
-        vm.prank(bridge);
-        basejumpLanding.transfer(address(sourceUsdc), overAmount, recipient, "");
-
-        usdc.mint(address(basejumpLanding), 10e6);
-
-        // Expect a call to dispatch precompile (any calldata)
-        vm.expectCall(DISPATCH_PRECOMPILE, bytes(""));
-
-        basejumpLanding.fulfillPending();
+        (uint64 head, uint64 tail) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 1);
+        assertEq(tail, 1);
     }
 
     function testFulfillPendingRevertsNoPending() public {
         vm.expectRevert(IBasejumpLanding.NoPendingTransfers.selector);
-        basejumpLanding.fulfillPending();
+        basejumpLanding.fulfillPending(address(usdc));
     }
 
     function testFulfillPendingRevertsInsufficientBalance() public {
-        uint256 overAmount = POOL_AMOUNT + 1e6;
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
 
-        vm.prank(bridge);
-        basejumpLanding.transfer(address(sourceUsdc), overAmount, recipient, "");
-
-        // Don't replenish — should revert
         vm.expectRevert(IBasejumpLanding.InsufficientBalance.selector);
-        basejumpLanding.fulfillPending();
+        basejumpLanding.fulfillPending(address(usdc));
+
+        (uint64 head,) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 0);
+    }
+
+    function testFulfillPendingDispatchFailureKeepsHead() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+        usdc.mint(address(basejumpLanding), 10e6);
+
+        vm.mockCallRevert(DISPATCH_PRECOMPILE, bytes(""), bytes("dispatch failed"));
+        vm.expectRevert(IBasejumpLanding.DispatchFailed.selector);
+        basejumpLanding.fulfillPending(address(usdc));
+
+        vm.mockCall(DISPATCH_PRECOMPILE, bytes(""), bytes(""));
+        basejumpLanding.fulfillPending(address(usdc));
+        (uint64 head,) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 1);
     }
 
     function testFulfillPendingCannotDoubleFulfill() public {
-        uint256 overAmount = POOL_AMOUNT + 1e6;
-
-        vm.prank(bridge);
-        basejumpLanding.transfer(address(sourceUsdc), overAmount, recipient, "");
-
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
         usdc.mint(address(basejumpLanding), 10e6);
-        basejumpLanding.fulfillPending();
+        basejumpLanding.fulfillPending(address(usdc));
 
-        // Second attempt — queue is empty
         vm.expectRevert(IBasejumpLanding.NoPendingTransfers.selector);
-        basejumpLanding.fulfillPending();
+        basejumpLanding.fulfillPending(address(usdc));
     }
 
-    function testMultiplePendingTransfers() public {
-        // Queue three transfers that all exceed the pool
-        vm.startPrank(bridge);
-        basejumpLanding.transfer(address(sourceUsdc), POOL_AMOUNT + 1, recipient, "");
-        basejumpLanding.transfer(address(sourceUsdc), POOL_AMOUNT + 5_000e6, recipient, "");
-        basejumpLanding.transfer(address(sourceUsdc), POOL_AMOUNT + 3_000e6, recipient, "");
-        vm.stopPrank();
+    function testLaneOrderPerAsset() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1);
+        _queue(sourceUsdc, POOL_AMOUNT + 5_000e6);
+        _queue(sourceUsdc, POOL_AMOUNT + 3_000e6);
 
-        assertEq(basejumpLanding.pendingTail(), 3);
-        assertEq(basejumpLanding.pendingHead(), 0);
-
-        // Replenish and fulfill all (FIFO order)
         usdc.mint(address(basejumpLanding), POOL_AMOUNT * 3 + 10_000e6);
-        basejumpLanding.fulfillPending(); // fulfills id 0
-        basejumpLanding.fulfillPending(); // fulfills id 1
-        basejumpLanding.fulfillPending(); // fulfills id 2
 
-        // All pending transfers deleted, head caught up to tail
-        assertEq(basejumpLanding.pendingHead(), 3);
-        (address srcAsset0,,) = basejumpLanding.pendingTransfers(0);
-        (address srcAsset1,,) = basejumpLanding.pendingTransfers(1);
-        (address srcAsset2,,) = basejumpLanding.pendingTransfers(2);
-        assertEq(srcAsset0, address(0));
-        assertEq(srcAsset1, address(0));
-        assertEq(srcAsset2, address(0));
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferFulfilled(0, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 1);
+        basejumpLanding.fulfillPending(address(usdc));
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferFulfilled(
+            1, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 5_000e6
+        );
+        basejumpLanding.fulfillPending(address(usdc));
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferFulfilled(
+            2, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 3_000e6
+        );
+        basejumpLanding.fulfillPending(address(usdc));
+
+        (uint64 head, uint64 tail) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 3);
+        assertEq(tail, 3);
+    }
+
+    /// @notice A payout behind a queued one of the same asset queues even when the pool covers it.
+    function testLaneHeldPayoutQueuesWhenFunded() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.TransferQueued(1, address(sourceUsdc), address(usdc), recipient, 1_000e6);
+        _queue(sourceUsdc, 1_000e6);
+    }
+
+    function testUnfundedLaneDoesNotBlockAnother() public {
+        _queue(sourceEurc, 1_000e6);
+        (, uint64 eurcTail) = basejumpLanding.lanes(address(eurc));
+        assertEq(eurcTail, 1);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.TransferExecuted(address(sourceUsdc), address(usdc), recipient, 1_000e6);
+        _queue(sourceUsdc, 1_000e6);
+
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+        usdc.mint(address(basejumpLanding), 10e6);
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferFulfilled(0, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 1e6);
+        basejumpLanding.fulfillPending(address(usdc));
+
+        vm.expectRevert(IBasejumpLanding.InsufficientBalance.selector);
+        basejumpLanding.fulfillPending(address(eurc));
+    }
+
+    function testLaneIdsArePerAsset() public {
+        _queue(sourceEurc, 1_000e6);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.TransferQueued(0, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 1);
+        _queue(sourceUsdc, POOL_AMOUNT + 1);
+    }
+
+    function testUnmappedSourceStillPaysFromItsLane() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+        basejumpLanding.setDestAsset(address(sourceUsdc), address(0));
+        usdc.mint(address(basejumpLanding), 10e6);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferFulfilled(0, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 1e6);
+        basejumpLanding.fulfillPending(address(usdc));
+    }
+
+    function testRemoveHead() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+        _queue(sourceUsdc, POOL_AMOUNT + 2e6);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.PendingTransferRemoved(0, address(sourceUsdc), address(usdc), recipient, POOL_AMOUNT + 1e6);
+        basejumpLanding.removeHead(address(usdc));
+
+        (uint64 head, uint64 tail) = basejumpLanding.lanes(address(usdc));
+        assertEq(head, 1);
+        assertEq(tail, 2);
+        (address srcAsset,,) = basejumpLanding.payouts(address(usdc), 0);
+        assertEq(srcAsset, address(0));
+        assertEq(usdc.balanceOf(address(basejumpLanding)), POOL_AMOUNT);
+    }
+
+    function testRemoveHeadRevertsUnauthorized() public {
+        _queue(sourceUsdc, POOL_AMOUNT + 1e6);
+
+        vm.prank(stranger);
+        vm.expectRevert(IBasejumpLanding.NotOwner.selector);
+        basejumpLanding.removeHead(address(usdc));
+    }
+
+    function testRemoveHeadRevertsEmptyLane() public {
+        vm.expectRevert(IBasejumpLanding.NoPendingTransfers.selector);
+        basejumpLanding.removeHead(address(usdc));
     }
 
     // ─── Admin ───────────────────────────────────────────────────

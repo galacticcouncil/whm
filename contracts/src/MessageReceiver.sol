@@ -47,8 +47,9 @@ contract MessageReceiver is Initializable, UUPSUpgradeable {
         (IWormhole.VM memory vm, bool valid, string memory reason) = wormhole.parseAndVerifyVM(vaa);
         require(valid, reason);
 
-        require(!processedVaas[vm.hash], "VAA already processed");
-        processedVaas[vm.hash] = true;
+        bytes32 key = _replayKey(vm);
+        require(!processedVaas[key], "VAA already processed");
+        processedVaas[key] = true;
 
         _onlyAuthorizedEmitter(vm.emitterChainId, vm.emitterAddress);
         _processMessage(vm);
@@ -60,7 +61,12 @@ contract MessageReceiver is Initializable, UUPSUpgradeable {
         if (msg.sender != owner) revert NotOwner();
     }
 
-    function _onlyAuthorizedEmitter(uint16 sourceChain, bytes32 sourceAddress) internal view {
+    /// @dev Key a delivered VAA is recorded under in `processedVaas`.
+    function _replayKey(IWormhole.VM memory vm) internal view virtual returns (bytes32) {
+        return vm.hash;
+    }
+
+    function _onlyAuthorizedEmitter(uint16 sourceChain, bytes32 sourceAddress) internal view virtual {
         if (authorizedEmitters[sourceChain] != sourceAddress) revert NotAuthorizedEmitter();
     }
 
@@ -81,7 +87,7 @@ contract MessageReceiver is Initializable, UUPSUpgradeable {
         owner = newOwner;
     }
 
-    function setAuthorizedEmitter(uint16 sourceChain, bytes32 sourceAddress) public onlyOwner {
+    function setAuthorizedEmitter(uint16 sourceChain, bytes32 sourceAddress) public virtual onlyOwner {
         authorizedEmitters[sourceChain] = sourceAddress;
     }
 }

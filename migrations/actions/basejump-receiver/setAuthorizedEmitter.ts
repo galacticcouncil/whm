@@ -1,7 +1,14 @@
+import { parseAbi } from "viem";
+
 import type { ifs } from "@whm/common/evm";
 import type { WalletContext } from "../types";
 
 import receiverJson from "../../../contracts/out/BasejumpReceiver.sol/BasejumpReceiver.json";
+
+const bindAbi = parseAbi([
+  "function sourceChain() view returns (uint16)",
+  "function authorizedEmitters(uint16) view returns (bytes32)",
+]);
 
 export type SetAuthorizedEmitterParams = WalletContext & {
   receiverAddress: `0x${string}`;
@@ -28,6 +35,15 @@ export async function setAuthorizedEmitter(
     args: [emitterChain, emitter],
   });
   await publicClient.waitForTransactionReceipt({ hash: txHash });
+
+  // The bind is set once, so check the pair the receiver now holds.
+  const [chain, bound] = await Promise.all([
+    publicClient.readContract({ address: receiverAddress, abi: bindAbi, functionName: "sourceChain" }),
+    publicClient.readContract({ address: receiverAddress, abi: bindAbi, functionName: "authorizedEmitters", args: [emitterChain] }),
+  ]);
+  if (chain !== emitterChain || bound.toLowerCase() !== emitter.toLowerCase()) {
+    throw new Error(`receiver bound (${chain}, ${bound}), expected (${emitterChain}, ${emitter})`);
+  }
 
   return {
     txHash,
