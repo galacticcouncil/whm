@@ -45,14 +45,14 @@ A: Ethereum (source)            Relay (off-chain)          B: Hydration (dest)
                                                           │ 6. transfer(sourceAsset, │
                                                           │      NET, recipient)     │
                                                           │    destAssetFor[...]     │
+                                                          │    NET ≥ minPayout[...]  │
                                                           │                          │
-                                                          │ 7. lane empty and        │
-                                                          │    balance sufficient?   │
+                                                          │ 7. balance sufficient?   │
                                                           │    yes → 0x0401 dispatch │
                                                           │          currencies      │
                                                           │          .transfer       │
-                                                          │    no  → tail of the     │
-                                                          │          asset's lane    │
+                                                          │    no  → queue FIFO      │
+                                                          │          (fulfillPending)│
                                                           │                          │
                                                           │          ...             │
                                                           │                          │
@@ -82,16 +82,16 @@ rail by its `basejump` app — see [spec.md](spec.md#relaying).
                  ├─ pool sufficient ──► 0x0401 dispatch ──► recipient credited
                  │
                  ├─ pool short ───────► queued, VAA CONSUMED
-                 │                       (drain with fulfillPending(destAsset))
+                 │                       (drain with fulfillPending)
                  │
-                 └─ reverts ──────────► whole tx unwinds,
+                 └─ reverts ──────────► whole tx unwinds,     (incl. NET < minPayout)
                                         processedVaas[key] back to false,
                                         relay retries
 ```
 
 Both ends of the delivery are on one chain, so there is no state where the VAA is consumed but the
 funds never moved — except the deliberate one: a **shortfall queues and consumes**. That is the case
-to alarm on (`lanes(destAsset).tail - head > 0`), because nothing on chain drains a lane.
+to alarm on (`pendingTail - pendingHead > 0`), because nothing drains the queue automatically.
 
 ## Wire format
 
@@ -126,7 +126,7 @@ Ethereum                               Hydration
 │ landing ─────────┼── must equal ─────┼─► landing        │
 │ nttManagerFor[]  │   (invariant 1,   │                  │
 │ assetFee[]       │    unchecked!)    │ sourceChain      │
-│ minNetAmount[]   │                   │ (bound once)     │
+│                  │                   │ (bound once)     │
 └──────────────────┘                   └────────┬─────────┘
                                                 │ authorized
                                                 ▼
@@ -136,8 +136,8 @@ Ethereum                               Hydration
                                        │                  │
                                        │ authorizedBridge │
                                        │ destAssetFor[]   │
-                                       │ lanes[destAsset] │
-                                       │  (one FIFO each) │
+                                       │ minPayout[]      │
+                                       │ pending FIFO     │
                                        └──────────────────┘
 ```
 

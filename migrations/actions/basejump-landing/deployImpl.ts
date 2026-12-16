@@ -13,8 +13,6 @@ type Artifact = ifs.ContractArtifact & { deployedBytecode: { object: string } };
 export type DeployImplParams = WalletContext & {
   proxy: Hex;
   receiver: Hex;
-  /** Call the upgrade runs on the new implementation; none by default. */
-  initCalldata?: Hex;
 };
 
 export type DeployImplResult = {
@@ -24,14 +22,14 @@ export type DeployImplResult = {
   proxyOwner: string;
   receiverImplAddress: string;
   transferSelector: string;
-  // upgradeToAndCall(implAddress, initCalldata), to = proxyAddress — what the proxy owner submits.
+  // upgradeToAndCall(implAddress, 0x), to = proxyAddress — what the proxy owner submits.
   upgradeCalldata: string;
 };
 
 // Implementation only: the proxy is owner-gated and the owner is governance, so the upgrade is
 // handed off as calldata rather than sent here.
 export async function deployImpl(params: DeployImplParams): Promise<DeployImplResult> {
-  const { publicClient, walletClient, proxy, receiver, initCalldata = "0x" } = params;
+  const { publicClient, walletClient, proxy, receiver } = params;
   const { abi, bytecode, deployedBytecode } = landingJson as Artifact;
 
   const implOf = async (address: Hex): Promise<Hex> => {
@@ -65,7 +63,7 @@ export async function deployImpl(params: DeployImplParams): Promise<DeployImplRe
   const uuid = await publicClient.readContract({ address: implAddress, abi, functionName: "proxiableUUID" });
   if (uuid !== IMPL_SLOT) throw new Error(`proxiableUUID mismatch: ${uuid}`);
 
-  const upgradeCalldata = encodeFunctionData({ abi, functionName: "upgradeToAndCall", args: [implAddress, initCalldata] });
+  const upgradeCalldata = encodeFunctionData({ abi, functionName: "upgradeToAndCall", args: [implAddress, "0x"] });
 
   return {
     implAddress,

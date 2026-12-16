@@ -14,7 +14,6 @@ import {IBasejumpLanding} from "./interfaces/IBasejumpLanding.sol";
 ///         deliver tokens instantly via currencies.transfer extrinsic.
 ///         Fees are deducted on the Basejump side. Replay protection is
 ///         handled by the bridge layer (MessageReceiver.processedVaas).
-///         A payout the pool cannot cover queues in its destination asset's FIFO lane.
 contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
     using SafeERC20 for IERC20;
     /// @notice Hydration dispatch precompile at 0x0401 (1025 decimal)
@@ -36,14 +35,12 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
         bytes32 recipient;
     }
 
-    /// @dev Unused; kept so the slots after them stay put. Empty at the upgrade to lanes.
     uint256 public pendingHead;
     uint256 public pendingTail;
     mapping(uint256 => PendingTransfer) public pendingTransfers;
 
-    /// @notice One FIFO per destination asset.
-    mapping(address destAsset => Lane) public lanes;
-    mapping(address destAsset => mapping(uint64 id => Payout)) public payouts;
+    /// @notice Smallest payout per destination asset, at least its existential deposit; 0 = none
+    mapping(address => uint256) public minPayout;
 
     // ─── Modifiers ───────────────────────────────────────────────
 
@@ -75,14 +72,9 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
         owner = msg.sender;
     }
 
-    /// @notice Run by the upgrade to lanes; refuses while the single queue still holds entries.
-    function initializeLanes() external reinitializer(2) {
-        if (pendingHead != pendingTail) revert QueueNotEmpty();
-    }
-
     // ─── Core ────────────────────────────────────────────────────
 
-    /// @notice Pay now if this asset's lane is empty and the pool covers it; else queue.
+    /// @notice Deliver tokens to recipient. If insufficient balance, queue as pending.
     /// @param sourceAsset The source chain asset address (destAsset derived from destAssetFor mapping)
     /// @param amount The amount to transfer
     /// @param recipient The recipient as bytes32 (AccountId32)
@@ -94,45 +86,37 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
     {
         address destAsset = destAssetFor[sourceAsset];
         if (destAsset == address(0)) revert AssetNotConfigured(sourceAsset);
-        if (amount > type(uint128).max) revert AmountTooLarge(amount);
-        // forge-lint: disable-next-line(unsafe-typecast)
-        uint128 value = uint128(amount);
+        uint256 min = minPayout[destAsset];
+        if (amount < min) revert PayoutBelowMinimum(amount, min);
 
-        Lane storage lane = lanes[destAsset];
-        if (lane.head == lane.tail && _balance(destAsset) >= value) {
-            _executeTransfer(destAsset, value, recipient);
+        if (IERC20(destAsset).balanceOf(address(this)) >= amount) {
+            _executeTransfer(destAsset, amount, recipient);
             emit TransferExecuted(sourceAsset, destAsset, recipient, amount);
-            return;
+        } else {
+            uint256 id = pendingTail++;
+            pendingTransfers[id] = PendingTransfer({sourceAsset: sourceAsset, amount: amount, recipient: recipient});
+            emit TransferQueued(id, sourceAsset, destAsset, recipient, amount);
         }
-
-        uint64 id = lane.tail++;
-        payouts[destAsset][id] = Payout({sourceAsset: sourceAsset, amount: value, recipient: recipient});
-        emit TransferQueued(id, sourceAsset, destAsset, recipient, amount);
     }
 
-    /// @notice Pay the head of `destAsset`'s lane once the pool covers it. Permissionless.
-    function fulfillPending(address destAsset) external {
-        (uint64 id, Payout memory p) = _popHead(destAsset);
-        if (_balance(destAsset) < p.amount) revert InsufficientBalance();
+    /// @notice Fulfill the next pending transfer in queue once liquidity is available.
+    function fulfillPending() external {
+        if (pendingHead >= pendingTail) revert NoPendingTransfers();
 
-        _executeTransfer(destAsset, p.amount, p.recipient);
-        emit PendingTransferFulfilled(id, p.sourceAsset, destAsset, p.recipient, p.amount);
-    }
+        uint256 id = pendingHead;
+        PendingTransfer memory pt = pendingTransfers[id];
+        address destAsset = destAssetFor[pt.sourceAsset];
+        if (IERC20(destAsset).balanceOf(address(this)) < pt.amount) revert InsufficientBalance();
 
-    function _popHead(address destAsset) internal returns (uint64 id, Payout memory p) {
-        Lane storage lane = lanes[destAsset];
-        if (lane.head == lane.tail) revert NoPendingTransfers();
-        id = lane.head++;
-        p = payouts[destAsset][id];
-        delete payouts[destAsset][id];
-    }
+        pendingHead++;
+        delete pendingTransfers[id];
 
-    function _balance(address asset) internal view returns (uint256) {
-        return IERC20(asset).balanceOf(address(this));
+        _executeTransfer(destAsset, pt.amount, pt.recipient);
+        emit PendingTransferFulfilled(id, pt.sourceAsset, destAsset, pt.recipient, pt.amount);
     }
 
     /// @notice Execute currencies.transfer via dispatch precompile
-    function _executeTransfer(address asset, uint128 amount, bytes32 recipient) internal {
+    function _executeTransfer(address asset, uint256 amount, bytes32 recipient) internal {
         bytes memory encodedCall = _encodeCurrenciesTransfer(asset, recipient, amount);
         (bool success,) = DISPATCH.call(encodedCall);
         if (!success) revert DispatchFailed();
@@ -140,16 +124,18 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
 
     /// @notice Encode a currencies.transfer extrinsic
     /// @dev Format: pallet_index + call_index + dest (AccountId32) + currency_id (u32 LE) + amount (Compact<u128>)
-    function _encodeCurrenciesTransfer(address asset, bytes32 recipient, uint128 amount) internal pure returns (bytes memory) {
+    function _encodeCurrenciesTransfer(address asset, bytes32 recipient, uint256 amount) internal pure returns (bytes memory) {
         // Currency ID is derived from the last 4 bytes of the asset address
         uint32 currencyId = uint32(uint160(asset));
+
+        require(amount <= type(uint128).max, "Amount exceeds uint128");
 
         return abi.encodePacked(
             CURRENCIES_PALLET_INDEX,
             CURRENCIES_TRANSFER_INDEX,
             recipient,                              // dest: AccountId32 (raw 32 bytes)
             ScaleCodec.u32Le(currencyId),           // currency_id: u32 (little-endian)
-            ScaleCodec.compactU128(amount)          // amount: Compact<u128>
+            ScaleCodec.compactU128(uint128(amount)) // amount: Compact<u128>
         );
     }
 
@@ -169,15 +155,14 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
         authorizedBridges[bridge] = enabled;
     }
 
-    /// @notice Drop the head of `destAsset`'s lane; governance settles it off-queue.
-    function removeHead(address destAsset) external onlyOwner {
-        (uint64 id, Payout memory p) = _popHead(destAsset);
-        emit PendingTransferRemoved(id, p.sourceAsset, destAsset, p.recipient, p.amount);
-    }
-
     function setDestAsset(address sourceAsset, address destAsset) external onlyOwner {
         destAssetFor[sourceAsset] = destAsset;
         emit DestAssetUpdated(sourceAsset, destAsset);
+    }
+
+    function setMinPayout(address destAsset, uint256 min) external onlyOwner {
+        minPayout[destAsset] = min;
+        emit MinPayoutUpdated(destAsset, min);
     }
 
     /// @notice Emergency withdrawal of ERC20 tokens

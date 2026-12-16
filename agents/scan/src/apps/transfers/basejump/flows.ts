@@ -4,7 +4,6 @@ import { normalizeRecipient } from "../../../utils";
 import {
   BridgeInitiatedEvt,
   PendingTransferFulfilledEvt,
-  PendingTransferRemovedEvt,
   TransferExecutedEvt,
   TransferQueuedEvt,
 } from "./abi";
@@ -28,30 +27,11 @@ interface Delivery {
 
 type Queued = Delivery & { id: bigint };
 
-/** A queued payout's id: the landing keeps one counter per destination asset. */
-const pendingKey = (ev: LogEvent, a: Queued) =>
-  `${ev.address.toLowerCase()}:${a.destAsset.toLowerCase()}:${a.id}`;
-
-/** How the list folds each state into a status; any other state is `pending`. */
-export const STATUS: Record<string, string> = {
-  completed: "completed",
-  fulfilled: "completed",
-  queued: "held",
-  removed: "failed",
-};
-
 /**
- * The queued row a later landing event settles, by its pending id.
- *
- * @param db The drain's transaction.
+ * A landing's pending-queue id, namespaced by the landing. Two independent deployments each run
+ * their own counter, so the address is what keeps their ids apart.
  */
-async function findQueued(db: Queryable, ev: LogEvent, a: Queued, kind: string): Promise<string> {
-  const r = await db.query(
-    `SELECT id FROM basejump_transfers WHERE pending_id = $1 AND fulfilled IS NULL AND removed IS NULL LIMIT 1`,
-    [pendingKey(ev, a)],
-  );
-  return r.rows[0]?.id ?? orphan(ev, kind);
-}
+const pendingKey = (ev: LogEvent, id: bigint) => `${ev.address.toLowerCase()}:${id}`;
 
 /**
  * A delivery that matched nothing. Kept rather than dropped — its source may not be read yet, and
@@ -127,16 +107,16 @@ async function findInitiated(
  * paid for it.
  *
  * The lifecycle branches — a payout either clears the pool straight away or waits on a shortfall —
- * so `completed` and `queued` are alternatives at the same rank. A queued payout ends `fulfilled`,
- * or `removed` when the owner drops it from its lane. The settlement leg riding NTT beside all of this is `ntt_transfers`, joined rather than
+ * so `completed` and `queued` are alternatives at the same rank, and only `fulfilled` outranks
+ * them. The settlement leg riding NTT beside all of this is `ntt_transfers`, joined rather than
  * duplicated.
  */
 export const basejump: Flow = {
   name: "basejump",
   table: "basejump_transfers",
   key: { column: "id", type: "TEXT" },
-  states: { initiated: 0, completed: 1, queued: 1, fulfilled: 2, removed: 2 },
-  requires: { completed: "initiated", queued: "initiated", fulfilled: "queued", removed: "queued" },
+  states: { initiated: 0, completed: 1, queued: 1, fulfilled: 2 },
+  requires: { completed: "initiated", queued: "initiated", fulfilled: "queued" },
   columns: {
     source_chain: "TEXT",
     source_asset: "TEXT",
@@ -155,7 +135,6 @@ export const basejump: Flow = {
     completed: "JSONB",
     queued: "JSONB",
     fulfilled: "JSONB",
-    removed: "JSONB",
   },
   indexes: [
     `CREATE INDEX IF NOT EXISTS idx_basejump_transfers_correlation ON basejump_transfers (source_asset, recipient, net_amount);`,
@@ -221,7 +200,7 @@ export const basejump: Flow = {
         source_asset: a.sourceAsset.toLowerCase(),
         recipient: normalizeRecipient(a.recipient),
         net_amount: a.amount.toString(),
-        pending_id: pendingKey(ev, a),
+        pending_id: pendingKey(ev, a.id),
         queued: ev.ref,
       }),
     },
@@ -231,30 +210,21 @@ export const basejump: Flow = {
       role: "basejump-landing",
       abi: PendingTransferFulfilledEvt,
       state: "fulfilled",
-      key: (a: Queued, ev: LogEvent, db: Queryable) => findQueued(db, ev, a, "fulfill"),
+      key: async (a: Queued, ev: LogEvent, db: Queryable) => {
+        const r = await db.query(
+          `SELECT id FROM basejump_transfers WHERE pending_id = $1 AND fulfilled IS NULL LIMIT 1`,
+          [pendingKey(ev, a.id)],
+        );
+        return r.rows[0]?.id ?? orphan(ev, "fulfill");
+      },
       patch: (a: Queued, ev: LogEvent) => ({
         dest_chain: ev.chain,
         dest_asset: a.destAsset.toLowerCase(),
         source_asset: a.sourceAsset.toLowerCase(),
         recipient: normalizeRecipient(a.recipient),
         net_amount: a.amount.toString(),
-        pending_id: pendingKey(ev, a),
+        pending_id: pendingKey(ev, a.id),
         fulfilled: ev.ref,
-      }),
-    },
-    {
-      role: "basejump-landing",
-      abi: PendingTransferRemovedEvt,
-      state: "removed",
-      key: (a: Queued, ev: LogEvent, db: Queryable) => findQueued(db, ev, a, "remove"),
-      patch: (a: Queued, ev: LogEvent) => ({
-        dest_chain: ev.chain,
-        dest_asset: a.destAsset.toLowerCase(),
-        source_asset: a.sourceAsset.toLowerCase(),
-        recipient: normalizeRecipient(a.recipient),
-        net_amount: a.amount.toString(),
-        pending_id: pendingKey(ev, a),
-        removed: ev.ref,
       }),
     },
   ],

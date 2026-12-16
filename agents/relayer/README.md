@@ -110,33 +110,24 @@ A landing revert unwinds the VAA, so a retry is always safe; a pool shortfall qu
 reverting, so the only failures are transient and the retry budget is sized in hours. Latency is the
 point, so it does not wait on Wormholescan for the source tx hash.
 
-**Queued payouts.** The landing keeps one FIFO lane per destination asset (USDC, asset 21, and
-EURC, asset 44; [routes.ts](src/apps/basejump/routes.ts)), so a short pool in one asset never holds
-the other. The [keeper](src/apps/basejump/keeper/) reads each lane at startup, after every delivery
-and every `QUEUED_PAYOUT_POLL_SECONDS` (default 60). When the pool covers a lane's head and a
-simulation passes, it calls `fulfillPending(asset)` through the app's queue and checks the receipt;
-a funded backlog is paid in order within one pass. After 3 failed payments of one head in a row,
-that lane pauses for `T = QUEUED_PAYOUT_ALERT_MINUTES` (default 30) and then tries again.
+**Queued payouts.** The app checks each receiver's landing at startup, after each delivery and every
+`QUEUED_PAYOUT_POLL_SECONDS` (default 60). When the pool can cover the oldest payout and a
+simulation succeeds, the app calls `fulfillPending()` through its usual transaction queue. The
+landing pays the amount and recipient recorded on chain. [Payout worker](src/apps/basejump/payouts.ts)
 
-| Alert | Fires when | Clears |
-| --- | --- | --- |
-| `head-stuck` | a lane's head has waited `T` since this process first saw it there (pool short, paused, or failing), unless it already alerted `head-reverting` | `head-cleared` when the head moves |
-| `head-reverting` | 3 payments of the same head failed in a row; the lane pauses `T` | `head-cleared` when the head moves |
-| `head-cleared` | the head of a lane that alerted has moved (paid, or removed by the owner) | — |
-| `lanes-unreadable` | `lanes()` has failed for `T`, e.g. the landing is not upgraded yet | the next successful read re-arms it |
+A confirmed payout lets the worker continue to the next entry, up to `QUEUED_PAYOUT_MAX_PER_RUN`
+per round (default 10). A request received during a round schedules another round. The worker
+checks the receipt of an outstanding transaction before sending again for that entry.
 
-`head-stuck` and `head-reverting` each alert at most once per head; a head that alerted `head-stuck`
-still alerts `head-reverting` when it starts failing. All alert state is in process memory; a
-restart forgets it.
+The alerts use `T = QUEUED_PAYOUT_ALERT_MINUTES` (default 30).
 
-**Deploy order.** The keeper calls `fulfillPending(address)` and reads `lanes`, which exist only after
-the landing's lanes upgrade (`migrations/definitions/basejump-landing-lanes`). Deploy this relayer,
-and the scan that keys queued payouts per lane, before the Technical Committee enacts that upgrade.
-Until then the relayer still delivers; its keeper logs each failed read, alerts `lanes-unreadable`
-once, and pays as soon as the lanes are readable. A payout queued in the old single queue in that
-window is paid by a manual `fulfillPending()` call on the old implementation before the
-enactment, as the lanes migration header says. If an older scan indexed lane events, run
-`node admin.js rebuild transfers` after deploying the new one.
+| Alert | Trigger | First post | Repeat | Clear |
+| --- | --- | --- | --- | --- |
+| Head `waiting` (`WARN ... head-blocking for N min`) | the same entry is at the head while the pool is short, the simulation reverts, or the keeper's sent call has no receipt | when it has been at the head for `T`, counted from when this process first saw it there | never for that entry | `OK ... paid` when the head moves past it |
+| Head `reverting` (`WARN ... head-blocking for N min`) | 3 of the keeper's calls for that entry simulated clean, then reverted on chain; no clock | at the 3rd revert | never for that entry; sending for it pauses `T`, then `2T`, `4T` ... up to 6 h (or `T` if longer), each time 3 more calls revert | `OK ... paid` when the head moves past it |
+| Backlog (`WARN ... backlog`) | the oldest entry's age, counted from when this process first saw it queued; the message gives the age, the queue depth and the next re-alert age | at age `T`, unless a head alert is out for that entry | posted again at age `2T`, `4T`, `8T` ... while out (one post per jump past several), unless a head alert is out for that entry | `OK ... backlog cleared` when the queue is empty or the oldest age is below `T/2` |
+
+All alert state is in process memory; a restart forgets it all.
 
 ### `psm-hydration` and `psm-base`
 
@@ -270,8 +261,9 @@ caps are constants in each app's `config.ts` and `routes.ts`.
 | `REDIS_PORT`          | Redis port                                        | `6379`                                |
 | `WORMHOLE_API_KEY`    | Wormholescan API key (raises rate limit)          | optional                              |
 | `DISCORD_WEBHOOK_URL` | Gas alerts, Basejump queued payouts, and PSM keeper, watcher and parked-delivery alerts | Required (https) for psm, optional elsewhere |
-| `QUEUED_PAYOUT_POLL_SECONDS` | How often `basejump` checks the landing's lanes | `60` |
-| `QUEUED_PAYOUT_ALERT_MINUTES` | When `basejump` alerts on a waiting lane head, and how long a failing lane pauses | `30` |
+| `QUEUED_PAYOUT_POLL_SECONDS` | How often `basejump` checks the landing's queue | `60`                           |
+| `QUEUED_PAYOUT_ALERT_MINUTES` | Alert once when a queued payout waits longer, at the head or in the backlog (`basejump`) | `30` |
+| `QUEUED_PAYOUT_MAX_PER_RUN` | Most payouts one keeper run sends before the next poll (`basejump`) | `10`                    |
 | `GAS_WARN_MULTIPLIER` | Warn below this multiple of one submission's cost | `50`                                  |
 | `FROM_SEQ_<CHAIN>`    | Cold-start floor per chain — **see below**        | `0`                                   |
 | `LOG_LEVEL`           | winston level                                     | `info`                                |

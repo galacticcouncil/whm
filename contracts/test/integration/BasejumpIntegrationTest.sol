@@ -156,7 +156,6 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         basejumpBase.setNttManager(address(usdcBase), address(nttManager));
         basejumpBase.setLanding(BasejumpTestHelpers.addressToBytes32(address(landing)));
         basejumpBase.setAssetFee(address(usdcBase), BASEJUMP_FEE);
-        basejumpBase.setMinNetAmount(address(usdcBase), 1e6);
 
         // ── Receiver config: trust the source, deliver into the landing ──
         //    setLandingDest is deliberately NEVER called — outbound stays inert.
@@ -249,8 +248,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         );
         basejumpHydration.completeTransfer(_vaa(expectedNet, transferSeq));
 
-        (, uint64 tail) = landing.lanes(address(usdcHydration));
-        assertEq(tail, 0, "a funded pool must not queue");
+        assertEq(landing.pendingTail(), 0, "a funded pool must not queue");
     }
 
     function testFeeDeductedCorrectly() public {
@@ -334,9 +332,8 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         );
         basejumpHydration.completeTransfer(_vaa(huge, 1));
 
-        (uint64 head, uint64 tail) = landing.lanes(address(usdcHydration));
-        assertEq(tail, 1, "shortfall must queue");
-        assertEq(head, 0, "queued transfer must stay unfulfilled");
+        assertEq(landing.pendingTail(), 1, "shortfall must queue");
+        assertEq(landing.pendingHead(), 0, "queued transfer must stay unfulfilled");
     }
 
     function testFulfillPendingAfterLiquidityRestored() public {
@@ -350,10 +347,9 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         emit IBasejumpLanding.PendingTransferFulfilled(
             0, address(usdcBase), address(usdcHydration), hydrationRecipient, huge
         );
-        landing.fulfillPending(address(usdcHydration));
+        landing.fulfillPending();
 
-        (uint64 head, uint64 tail) = landing.lanes(address(usdcHydration));
-        assertEq(head, tail, "queue must be drained");
+        assertEq(landing.pendingHead(), landing.pendingTail(), "queue must be drained");
     }
 
     // ─── Guards ─────────────────────────────────────────────────────

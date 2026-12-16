@@ -975,8 +975,7 @@ a.addr-pill:hover .ext-site {
   color: var(--text-low);
 }
 
-.badge.refunded,
-.badge.removed {
+.badge.refunded {
   background: var(--orange-soft);
   color: var(--orange);
 }

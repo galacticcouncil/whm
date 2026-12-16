@@ -18,8 +18,3 @@ export const TransferQueuedEvt = parseAbiItem(
 export const PendingTransferFulfilledEvt = parseAbiItem(
   "event PendingTransferFulfilled(uint256 indexed id, address indexed sourceAsset, address destAsset, bytes32 recipient, uint256 amount)",
 );
-
-/** Hydration landing — the owner dropped an unpayable head; it is settled off the queue. */
-export const PendingTransferRemovedEvt = parseAbiItem(
-  "event PendingTransferRemoved(uint256 indexed id, address indexed sourceAsset, address destAsset, bytes32 recipient, uint256 amount)",
-);

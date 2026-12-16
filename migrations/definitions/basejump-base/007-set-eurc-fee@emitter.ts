@@ -1,11 +1,8 @@
 import type { MigrationStep } from "./types";
 import { setAssetFee } from "../../actions/basejump-emitter/setAssetFee";
 
-/** 0.1 EURC, retained by the landing. Step 012 checks the same literal. */
-const EURC_FEE = 100_000n;
-
 const step: MigrationStep = {
-  name: "004-set-eurc-fee@emitter",
+  name: "007-set-eurc-fee@emitter",
   description: "Set the per-transfer EURC fee retained by the landing",
   action: async (ctx) => {
     const required = (k: string) => {
@@ -15,9 +12,9 @@ const step: MigrationStep = {
 
     return await setAssetFee({
       ...ctx.wallet.base,
-      emitterAddress: ctx.outputs["001-deploy-emitter"].proxyAddress as `0x${string}`,
+      emitterAddress: ctx.outputs["004-deploy-emitter"].proxyAddress as `0x${string}`,
       asset: required("EURC_SOURCE_ASSET") as `0x${string}`,
-      fee: EURC_FEE,
+      fee: BigInt(required("EURC_FEE_AMOUNT")),
     });
   },
 };

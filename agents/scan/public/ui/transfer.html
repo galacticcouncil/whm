@@ -220,15 +220,13 @@
               ref: queued ? r.queued : r.completed,
               // The amount is known from the source; the payout is done only once it has happened.
               pending: !(queued ? r.queued : r.completed),
-              held: queued && !r.fulfilled && !r.removed,
+              held: queued && !r.fulfilled,
               rows: queued ? [["", '<span class="dim">landing pool was short</span>']] : [["", money(r.net_amount, v)]],
               since,
             }),
-            r.removed
-              ? legCard({ where: v.to_chain, kind: "removed", ref: r.removed, rows: [["", '<span class="dim">removed from the queue by the owner</span>']], since })
-              : queued
-                ? legCard({ where: v.to_chain, kind: "fulfilled", ref: r.fulfilled, rows: [["", money(r.net_amount, v)]], pending: !r.fulfilled, since })
-                : "",
+            queued
+              ? legCard({ where: v.to_chain, kind: "fulfilled", ref: r.fulfilled, rows: [["", money(r.net_amount, v)]], pending: !r.fulfilled, since })
+              : "",
           ];
         },
       };

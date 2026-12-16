@@ -2,7 +2,7 @@ import type { MigrationStep } from "./types";
 import { setOwner } from "../../actions/setOwner";
 
 const step: MigrationStep = {
-  name: "009-transfer-ownership@receiver",
+  name: "013-transfer-ownership@receiver",
   description: "Transfer Hydration receiver ownership to the Technical Committee",
   action: async (ctx) => {
     const required = (k: string) => {
@@ -12,7 +12,7 @@ const step: MigrationStep = {
 
     return await setOwner({
       ...ctx.wallet.hydration,
-      contract: ctx.outputs["006-deploy-receiver"].proxyAddress as `0x${string}`,
+      contract: ctx.outputs["008-deploy-receiver"].proxyAddress as `0x${string}`,
       newOwner: required("RECEIVER_NEW_OWNER") as `0x${string}`,
     });
   },

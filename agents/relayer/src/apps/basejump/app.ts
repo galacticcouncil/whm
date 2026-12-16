@@ -14,15 +14,15 @@ import {
   APP_NAME,
   FROM_SEQUENCE,
   QUEUED_PAYOUT_ALERT_MS,
+  QUEUED_PAYOUT_MAX_PER_RUN,
   QUEUED_PAYOUT_POLL_MS,
   RETRIES,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
   RPC_HYDRATION,
 } from "./config";
-import { createKeeper } from "./keeper";
-import { landingsOf } from "./keeper/lanes";
-import { ASSETS, ROUTES, type BasejumpRoute } from "./routes";
+import { createPayoutKeeper, landingsOf } from "./payouts";
+import { ROUTES, type BasejumpRoute } from "./routes";
 
 // `completeTransfer` is a thin alias over the inherited public `receiveMessage`; submitting the
 // latter keeps the shared Hydration helper. Errors declared so a revert is logged by name — the
@@ -33,9 +33,7 @@ const receiverAbi = parseAbi([
   "error LandingNotSet()",
   "error NotAuthorizedBridge()",
   "error AssetNotConfigured(address sourceAsset)",
-  "error AmountTooLarge(uint256 amount)",
   "error DispatchFailed()",
-  "error MessageAlreadyProcessed(uint64 sequence)",
 ]);
 
 /** `abi.encode(TransferPayload)` — the fast-path wire format, decoded for the log line only. */
@@ -48,8 +46,8 @@ const transferPayload = parseAbiParameters(
  * instruction; its own BasejumpReceiver verifies the emitter and pays out of the shared landing in
  * one call. A landing revert unwinds the VAA, so a retry is always safe.
  *
- * A landing short of float queues the payout in its asset's lane instead. The same wallet then pays
- * each lane's head as soon as the pool covers it (keeper/), after every delivery and on a timer.
+ * A landing short of float queues the payout instead. The same wallet then pays queued payouts as
+ * soon as the pool covers them (payouts.ts), after every delivery and on a timer.
  */
 async function start(): Promise<void> {
   const clients = await hydrationClients(RPC_HYDRATION, privateKey());
@@ -68,15 +66,17 @@ async function start(): Promise<void> {
     logger.info(`  ${route.source} ${route.sourceEmitter} -> ${route.receiver}`);
   }
 
+  // Queued payouts go through the app's send queue, so they never use a delivery's nonce. They do
+  // compete with deliveries for the float; payouts.ts retries a call that loses that race.
   const keepers = (await landingsOf(clients, ROUTES.map((r) => r.receiver))).map((landing) => {
     logger.info(`  queued payouts: landing ${landing}, every ${QUEUED_PAYOUT_POLL_MS / 1000}s`);
-    return createKeeper({
+    return createPayoutKeeper({
       clients,
       queue,
       landing,
-      assets: ASSETS,
       alertAfterMs: QUEUED_PAYOUT_ALERT_MS,
-      notify: (line) => notifyDiscord(alerting.discordWebhook, line),
+      maxPerRun: QUEUED_PAYOUT_MAX_PER_RUN,
+      notify: (message) => notifyDiscord(alerting.discordWebhook, message),
     });
   });
   for (const keeper of keepers) {

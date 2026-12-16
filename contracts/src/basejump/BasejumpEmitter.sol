@@ -52,10 +52,6 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     /// @notice Source asset → the NTT manager that settles it.
     mapping(address => address) public nttManagerFor;
 
-    /// @notice Smallest net payout per source asset, so a payout always clears the destination
-    ///         asset's existential deposit on Hydration.
-    mapping(address => uint256) public minNetAmount;
-
     error NotOwner();
     error UnsupportedConsistencyLevel(uint8 level);
 
@@ -96,7 +92,6 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
         address manager = nttManagerFor[asset];
         if (manager == address(0)) revert SettlementRouteNotSet(asset);
-        if (minNetAmount[asset] == 0) revert MinNetAmountNotSet(asset);
 
         // Balance delta, not `amount`: a fee-on-transfer asset settles and pays out what arrived.
         uint256 balanceBefore = IERC20(asset).balanceOf(address(this));
@@ -140,14 +135,11 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     ) internal returns (uint64 messageSequence) {
         uint256 fee = quoteFee(sourceAsset);
         if (amount <= fee) revert AmountTooLowForFee(amount, fee);
-        uint256 net = amount - fee;
-        uint256 min = minNetAmount[sourceAsset];
-        if (net < min) revert AmountBelowMinimum(net, min);
 
         bytes memory payload = abi.encode(
             TransferPayload({
                 sourceAsset: sourceAsset,
-                amount: net,
+                amount: amount - fee,
                 recipient: recipient,
                 transferSequence: transferSequence,
                 data: data
@@ -183,10 +175,5 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
     function setAssetFee(address asset, uint256 fee) external onlyOwner {
         assetFee[asset] = fee;
-    }
-
-    function setMinNetAmount(address asset, uint256 min) external onlyOwner {
-        if (min == 0) revert ZeroMinNetAmount();
-        minNetAmount[asset] = min;
     }
 }
