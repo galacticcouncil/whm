@@ -19,6 +19,9 @@ contract BasejumpReceiver is MessageReceiver, IBasejumpReceiver, IBasejumpPayloa
     /// @notice Landing pool on this chain.
     bytes32 public landing;
 
+    /// @notice The one source chain; zero until bound, which refuses every message.
+    uint16 public sourceChain;
+
     /// @inheritdoc IBasejumpReceiver
     function completeTransfer(bytes memory vaa) external {
         receiveMessage(vaa);
@@ -38,7 +41,31 @@ contract BasejumpReceiver is MessageReceiver, IBasejumpReceiver, IBasejumpPayloa
         emit TransferProcessed(transfer.sourceAsset, transfer.amount, transfer.recipient);
     }
 
+    function _onlyAuthorizedEmitter(uint16 chain, bytes32 emitter) internal view override {
+        if (chain != sourceChain) revert NotAuthorizedEmitter();
+        super._onlyAuthorizedEmitter(chain, emitter);
+    }
+
+    /// @dev A VAA re-signed after a source reorg keeps its sequence and transfer and is refused. The
+    ///      NTT sequence is left out: any transfer on the shared manager moves it. A reorg that
+    ///      reorders, drops or inserts the emitter's own transfers is not caught. Keys written as the
+    ///      VAA hash still refuse their VAA.
+    function _replayKey(IWormhole.VM memory vm) internal view override returns (bytes32) {
+        if (processedVaas[vm.hash]) revert MessageAlreadyProcessed(vm.sequence);
+        TransferPayload memory transfer = abi.decode(vm.payload, (TransferPayload));
+        transfer.transferSequence = 0;
+        return keccak256(abi.encode(vm.sequence, transfer));
+    }
+
     // ─── Admin ───────────────────────────────────────────────────
+
+    /// @notice Bind the corridor's one source: set once, non-zero chain and emitter.
+    function setAuthorizedEmitter(uint16 chain, bytes32 emitter) public override onlyOwner {
+        if (sourceChain != 0) revert SourceEmitterAlreadySet();
+        if (chain == 0 || emitter == bytes32(0)) revert InvalidSource(chain, emitter);
+        sourceChain = chain;
+        super.setAuthorizedEmitter(chain, emitter);
+    }
 
     function setLanding(bytes32 _landing) external onlyOwner {
         landing = _landing;

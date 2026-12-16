@@ -14,6 +14,8 @@ const step: MigrationStep = {
       ...ctx.wallet.base,
       wormholeId: Number(required("WORMHOLE_ID_BASE")),
       wormholeCore: required("WORMHOLE_CORE_BASE") as `0x${string}`,
+      // Safe (201); a literal so no env value can move it. Step 012 checks the same literal.
+      consistencyLevel: 201,
     });
   },
 };

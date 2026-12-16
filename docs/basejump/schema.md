@@ -26,7 +26,7 @@ A: Ethereum (source)            Relay (off-chain)          B: Hydration (dest)
 │ 2. wormhole              │   │                  │       │                          │
 │    .publishMessage(      │──→│ 3. pick up       │       │                          │
 │      TransferPayload,    │   │    instant VAA   │       │                          │
-│      consistency = 200)  │   │    (~2 s)        │       │                          │
+│      CONSISTENCY_LEVEL)  │   │    (~2 s)        │       │                          │
 │    amount = NET          │   │                  │       │                          │
 │                          │   │ 4. submit to     │       │                          │
 └──────────────────────────┘   │    Hydration     │──────→│ 5. completeTransfer(vaa) │
@@ -46,12 +46,13 @@ A: Ethereum (source)            Relay (off-chain)          B: Hydration (dest)
                                                           │      NET, recipient)     │
                                                           │    destAssetFor[...]     │
                                                           │                          │
-                                                          │ 7. balance sufficient?   │
+                                                          │ 7. lane empty and        │
+                                                          │    balance sufficient?   │
                                                           │    yes → 0x0401 dispatch │
                                                           │          currencies      │
                                                           │          .transfer       │
-                                                          │    no  → queue FIFO      │
-                                                          │          (fulfillPending)│
+                                                          │    no  → tail of the     │
+                                                          │          asset's lane    │
                                                           │                          │
                                                           │          ...             │
                                                           │                          │
@@ -71,26 +72,26 @@ rail by its `basejump` app — see [spec.md](spec.md#relaying).
    completeTransfer(vaa)
         │
         ├─ parseAndVerifyVM ────────── fail ──► revert, VAA unconsumed
-        ├─ processedVaas[hash]? ────── seen ──► revert
-        ├─ authorizedEmitters[chain] ─ no ────► revert
+        ├─ processedVaas[key]? ─────── seen ──► revert     key = (sequence, transfer)
+        ├─ bound (chain, emitter)? ─── no ────► revert
         │
-        ├─ processedVaas[hash] = true
+        ├─ processedVaas[key] = true
         │
         └─ landing.transfer(...)
                  │
                  ├─ pool sufficient ──► 0x0401 dispatch ──► recipient credited
                  │
                  ├─ pool short ───────► queued, VAA CONSUMED
-                 │                       (drain with fulfillPending)
+                 │                       (drain with fulfillPending(destAsset))
                  │
                  └─ reverts ──────────► whole tx unwinds,
-                                        processedVaas[hash] back to false,
+                                        processedVaas[key] back to false,
                                         relay retries
 ```
 
 Both ends of the delivery are on one chain, so there is no state where the VAA is consumed but the
 funds never moved — except the deliberate one: a **shortfall queues and consumes**. That is the case
-to alarm on (`pendingTail - pendingHead > 0`), because nothing drains the queue automatically.
+to alarm on (`lanes(destAsset).tail - head > 0`), because nothing on chain drains a lane.
 
 ## Wire format
 
@@ -124,7 +125,8 @@ Ethereum                               Hydration
 │                  │                   │                  │
 │ landing ─────────┼── must equal ─────┼─► landing        │
 │ nttManagerFor[]  │   (invariant 1,   │                  │
-│ assetFee[]       │    unchecked!)    │                  │
+│ assetFee[]       │    unchecked!)    │ sourceChain      │
+│ minNetAmount[]   │                   │ (bound once)     │
 └──────────────────┘                   └────────┬─────────┘
                                                 │ authorized
                                                 ▼
@@ -134,7 +136,8 @@ Ethereum                               Hydration
                                        │                  │
                                        │ authorizedBridge │
                                        │ destAssetFor[]   │
-                                       │ pending FIFO     │
+                                       │ lanes[destAsset] │
+                                       │  (one FIFO each) │
                                        └──────────────────┘
 ```
 

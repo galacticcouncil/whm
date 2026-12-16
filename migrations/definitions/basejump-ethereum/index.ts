@@ -13,6 +13,8 @@ import type { MigrationConfig } from "./types";
  *   002 set the Hydration landing @emitter
  *   003 set the USDC NttManager @emitter
  *   004 set the USDC fee @emitter
+ *       (no minimum step: the emitter refuses USDC until minNetAmount is set, which
+ *        basejump-emitter-upgrade does inside the Safe's upgrade call)
  *   005 deploy BasejumpReceiver (UUPS proxy) on Hydration
  *   006 authorize the Ethereum emitter @receiver          <- go-live switch
  *   007 point the receiver at the landing

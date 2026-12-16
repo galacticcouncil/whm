@@ -334,20 +334,23 @@ container touches, so it needs `RPC_HYDRATION_WSS`.
 
 One list for everything Hydration moves, whichever rail carries it.
 
-**`basejump_transfers`**, key `id`. States `initiated 0 → completed | queued 1 → fulfilled 2`;
-`completed` and `queued` require `initiated`, `fulfilled` requires `queued`.
+**`basejump_transfers`**, key `id`. States `initiated 0 → completed | queued 1 → fulfilled | removed 2`;
+`completed` and `queued` require `initiated`, `fulfilled` and `removed` require `queued`.
 
 | Leg                        | Chain     | Key                                                                                         |
 | -------------------------- | --------- | ------------------------------------------------------------------------------------------- |
 | `BridgeInitiated`          | ethereum  | `init-<chain>-<transferSequence>`, adopting the oldest matching orphan payout               |
 | `TransferExecuted`         | hydration | Oldest un-delivered source by `(source_asset, recipient, net_amount)`, else `orphan-exec-…` |
-| `TransferQueued`           | hydration | Same match, else `orphan-queue-…`; sets `pending_id = <landing>:<id>`                       |
+| `TransferQueued`           | hydration | Same match, else `orphan-queue-…`; sets `pending_id = <landing>:<destAsset>:<id>`           |
 | `PendingTransferFulfilled` | hydration | By `pending_id`                                                                             |
+| `PendingTransferRemoved`   | hydration | By `pending_id`; the owner dropped the head and settles it off the queue                    |
 
 Landing events carry no sequence, so correlation is a lookup against the drain's own transaction.
 The fast path often pays out before its Ethereum source is read (instant VAA, source read behind its
 head), so the payout waits as an orphan and the source renames it to its own key on arrival.
-`pending_id` is namespaced by landing, so several landings never collide.
+The landing keeps one queue per destination asset, each counting from 0, so `pending_id` is
+namespaced by landing and destination asset. Deploy this scan before the TC enacts
+`basejump-landing-lanes`; if an older scan indexed lane events, run `node admin.js rebuild transfers`.
 
 **`utxo_transfers`**, key = source transaction (`<chain>:<txHash>`, or the extrinsic for a
 substrate-only call), unique `digest`. States `requested | deposited 0 → withdrawn 1 → confirmed 2`.
@@ -382,9 +385,11 @@ decimals, amount, fee, status, stage:
 | ----------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `ntt_transfers` not claimed by a UTXO row | `transfer`, `intent` (sender = intent emitter) | `published → received → queued \| redeemed`                                                                    |
 | `utxo_transfers`                          | `deposit`, `withdraw`                          | deposit: `deposited → published → redeemed`; withdraw: `requested → received → signed → withdrawn → confirmed` |
-| `basejump_transfers`                      | `basejump`                                     | `initiated → completed \| queued → fulfilled`                                                                  |
+| `basejump_transfers`                      | `basejump`                                     | `initiated → completed \| queued → fulfilled \| removed`                                                      |
 
-Status folds each into `pending`, `held` (queued), `completed` or `failed` (a refused deposit).
+Status folds each into `pending`, `held` (queued), `completed` or `failed` (a refused deposit, or a
+Basejump payout removed from its queue). Basejump's mapping is `STATUS` in
+[apps/transfers/basejump/flows.ts](../../agents/scan/src/apps/transfers/basejump/flows.ts).
 Addresses are shown as their chain writes them: EVM trimmed from 32 bytes, Solana in base58, NEAR as
 the account once the delivery names it. Symbols come from
 [apps/transfers/tokens.ts](../../agents/scan/src/apps/transfers/tokens.ts) by source manager (NEAR's

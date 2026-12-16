@@ -17,18 +17,37 @@ import type { MigrationConfig } from "./types";
  *     deployments/archive/basejump-base-ntt.json. Replaced rather than upgraded because
  *     dropping its unused tokenBridge slot would shift every slot after it.
  *
- * Base steps (001-004) deploy FRESH. That keeps every wiring call on the deployer key,
- * removes all storage-layout risk, and reduces the Safe's involvement to the disarm plus
- * accepting ownership in step 009.
+ *   001 deploy BasejumpEmitter (UUPS proxy) on Base, consistency 201 (safe)
+ *   002 check the emitter is disarmed (landing unset)
+ *   003 set the EURC NttManager @emitter
+ *   004 set the EURC fee @emitter
+ *   005 set the EURC net minimum @emitter
+ *   006 deploy BasejumpReceiver (UUPS proxy) on Hydration
+ *   007 bind the Base emitter @receiver (set once)
+ *   008 point the receiver at the landing
+ *   009 transfer receiver ownership to the Hydration TC
+ *   010 transfer emitter ownership to the Base TC Safe
+ *   011 record the TC motion's landing calls (no transaction)
+ *   012 record the Safe's arming call (no transaction)      <- go-live switch, LAST
  *
- * Hydration steps (005-008) deploy the receiver and wire it to the emitter deployed in 001,
+ * Base steps deploy FRESH and leave the emitter DISARMED: with `landing` unset,
+ * `bridgeViaWormhole` reverts before pulling any token. Every wiring call stays on the deployer
+ * key. The fee and the net minimum are literals in the step that sets them and in 012, which
+ * checks them.
+ *
+ * Hydration steps (006-009) deploy the receiver and wire it to the emitter deployed in 001,
  * read straight from ctx.outputs — no env-copied address, so the two ends cannot diverge.
  *
- * REUSES the existing landing 0x70e9b12c…df976 — it already holds the EURC pool, is already
- * mapped EURC -> asset 44, and is already TC-owned. Nothing here deploys or configures it.
- * Because it is TC-owned, authorizing the receiver on it is a TC action, NOT a step here —
- * see docs/basejump/spec.md. That call is the go-live switch; until it lands the
- * corridor stays dark and this migration is safe to run in full.
+ * REUSES the existing landing 0x70e9b12c…df976, shared with basejump-ethereum and TC-owned.
+ * Nothing here deploys or configures it. Opening the corridor takes, after this migration:
+ *
+ *   - Treasury: the EURC float sent to the landing
+ *   - TC motion on the landing: setDestAsset(EURC, asset 44), then
+ *     setAuthorizedBridge(<006-deploy-receiver.proxyAddress>, true)   (recorded by 011)
+ *   - Base TC Safe: emitter.setLanding(pad(landing))                   (recorded by 012)
+ *
+ * 012 refuses unless the superseded Base senders read landingDest() = 0. Until the Safe's call
+ * the corridor stays dark, so this migration is safe to run in full.
  *
  * Inbound only, by code rather than by configuration: the emitter declares no receive path
  * and the receiver no send path. Hydration -> Base is out of scope.

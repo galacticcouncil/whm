@@ -4,7 +4,7 @@ import type { MigrationStep } from "./types";
 import { setAuthorizedEmitter } from "../../actions/basejump-receiver/setAuthorizedEmitter";
 
 const step: MigrationStep = {
-  name: "006-set-emitter@receiver",
+  name: "007-set-emitter@receiver",
   description: "Authorize the Base emitter as fast-path source",
   action: async (ctx) => {
     const required = (k: string) => {
@@ -18,7 +18,7 @@ const step: MigrationStep = {
 
     return await setAuthorizedEmitter({
       ...ctx.wallet.hydration,
-      receiverAddress: ctx.outputs["005-deploy-receiver"].proxyAddress as `0x${string}`,
+      receiverAddress: ctx.outputs["006-deploy-receiver"].proxyAddress as `0x${string}`,
       emitterChain: Number(required("WORMHOLE_ID_BASE")),
       emitter: pad(sourceEmitter as `0x${string}`, { size: 32 }),
     });

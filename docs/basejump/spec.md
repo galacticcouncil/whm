@@ -70,8 +70,18 @@ Returns `(transferSequence, messageSequence)`.
    it arrives as zero (`ZeroAmountReceived`).
 4. **Settle**: `quoteDeliveryPrice(DEST_CHAIN_ID, hex"00")`, `forceApprove`, then
    `INttManager.transfer{value: price}(actualAmount, DEST_CHAIN_ID, landing)` → `transferSequence`.
-5. **Fast-track**: `_fastTrack` publishes `abi.encode(TransferPayload)` at consistency level
-   **200** → `messageSequence`, and emits `BridgeInitiated`.
+5. **Fast-track**: `_fastTrack` rejects a net amount (`amount − assetFee`) below
+   `minNetAmount[asset]` (`AmountBelowMinimum`), then publishes `abi.encode(TransferPayload)` at the
+   implementation's `CONSISTENCY_LEVEL` (**200** on Ethereum, **201** on Base) → `messageSequence`,
+   and emits `BridgeInitiated`.
+
+The minimum keeps every payout at or above the destination asset's existential deposit on
+Hydration. A `currencies.transfer` below it to a new account fails the dispatch, which reverts the
+delivery. The emitter checks the minimum in `_fastTrack`, after the pull and the settlement call,
+so a transfer below it reverts the whole `bridgeViaWormhole` call: nothing is pulled, settled or
+published. A routed asset whose minimum was never set is refused before the pull
+(`MinNetAmountNotSet`), and `setMinNetAmount` refuses 0, so every new route needs its minimum
+before it carries value.
 
 Settlement precedes publication, and the 3-argument NTT `transfer` overload hardcodes
 `shouldQueue = false`. A rate-limit breach or paused rail therefore reverts the whole call before any
@@ -85,15 +95,32 @@ the fast-path publish are both paid from it.
 
 ### Receiver — `completeTransfer(vaa)`
 
-`parseAndVerifyVM` → replay check → `authorizedEmitters[sourceChain]` → decode `TransferPayload` →
+`parseAndVerifyVM` → replay check → emitter check → decode `TransferPayload` →
 `IBasejumpLanding.transfer(sourceAsset, amount, recipient)`, all in one transaction. `data` is not
 forwarded.
 
+The receiver accepts one source: `setAuthorizedEmitter(chain, emitter)` binds a non-zero chain and
+emitter once and refuses every later call, and an unbound receiver refuses every message. Replay is
+keyed on the sequence and the payload without `transferSequence`, not the VAA hash, through
+`MessageReceiver`'s `_replayKey` hook. A VAA hash recorded before that key existed still refuses
+its VAA.
+
 ### Landing — `transfer(sourceAsset, amount, recipient)`
 
-Resolves `destAssetFor[sourceAsset]`. If the pool balance suffices, dispatches `currencies.transfer`
-through the `0x0401` precompile (pallet 79, call 0; `currencyId = uint32(uint160(destAsset))`);
-otherwise it **queues** a `PendingTransfer` (FIFO), drained by `fulfillPending()`.
+Resolves `destAssetFor[sourceAsset]`. If that asset's lane is empty and the pool balance suffices,
+dispatches `currencies.transfer` through the `0x0401` precompile (pallet 79, call 0;
+`currencyId = uint32(uint160(destAsset))`); otherwise it **queues** the payout at the tail of the
+asset's lane.
+
+There is one FIFO lane per destination asset (`lanes[destAsset]`, entries in
+`payouts[destAsset][id]`; ids count per lane). An entry stores its source asset, amount and
+recipient, so unmapping or rerouting a source asset never strands it. `fulfillPending(destAsset)`
+is permissionless and pays the head of that lane once the pool covers it. Lanes are independent: an
+unfunded EURC head never holds up USDC. A newer payout never spends liquidity an older one of the
+same asset is waiting for, because it queues whenever its lane is non-empty.
+
+`removeHead(destAsset)` (owner) drops a head that cannot be paid and emits
+`PendingTransferRemoved`; governance settles that payout off-queue, for example with `withdraw`.
 
 The landing takes no `data`. The payload field exists for a future corridor whose `recipient` is a
 contract needing Hydration-side action once funds land — an inbound intent. Reaching a callback
@@ -118,11 +145,15 @@ The fast-path message is `abi.encode(TransferPayload)`:
 | `landing` | `BasejumpEmitter` | settlement recipient on the destination (bytes32) |
 | `nttManagerFor[asset]` | `BasejumpEmitter` | settlement rail, per asset |
 | `assetFee[asset]` | `BasejumpEmitter` | fee withheld from the fast leg, per asset |
+| `minNetAmount[asset]` | `BasejumpEmitter` | smallest net payout, per asset |
+| `CONSISTENCY_LEVEL` | `BasejumpEmitter` | immutable, set by the implementation's constructor (200 or 201) |
 | `landing` | `BasejumpReceiver` | landing pool on *this* chain (bytes32) |
+| `sourceChain` | `BasejumpReceiver` | the one bound source chain; 0 until bound |
+| `lanes[destAsset]`, `payouts[destAsset][id]` | `BasejumpLanding` | one FIFO per destination asset; slots 3-5 (the single queue) are unused |
 
-Setters are `onlyOwner`: `setLanding`, `setNttManager`, `setAssetFee` on the emitter; `setLanding`
-and `setAuthorizedEmitter` on the receiver. The landing has `setAuthorizedBridge`, `setDestAsset`,
-and `withdraw`.
+Setters are `onlyOwner`: `setLanding`, `setNttManager`, `setAssetFee`, `setMinNetAmount` on the
+emitter; `setLanding` and `setAuthorizedEmitter` (once) on the receiver. The landing has
+`setAuthorizedBridge`, `setDestAsset`, `removeHead` and `withdraw`.
 
 The destination chain id is the constant `DEST_CHAIN_ID = HydrationConsts.WORMHOLE_CHAIN_ID` (73),
 not storage: `landing` is a single slot, so one source deployment already serves exactly one
@@ -140,15 +171,26 @@ per-token.
 2. **Fail-closed settlement.** A settlement failure reverts the whole call before publication.
 3. **No outbound on the receiver.** `BasejumpReceiver` declares no `bridgeViaWormhole`, no
    `nttManagerFor`. Enforced by the compiler.
-4. **Atomic delivery.** A landing revert rolls back `receiveMessage`, leaving `processedVaas[hash]`
-   false so the relay retries. Because both ends of the delivery are on one chain, there is no
+4. **Atomic delivery.** A landing revert rolls back `receiveMessage`, leaving the replay key unset
+   so the relay retries. Because both ends of the delivery are on one chain, there is no
    failure mode where the VAA is consumed but the funds did not move — and so no owner power to
    replay a VAA is needed.
 5. **A shortfall does not revert.** Invariant 4 covers misconfiguration, not an empty pool: the
-   landing queues and consumes the VAA. The `basejump` relayer app calls `fulfillPending()` once
-   the pool covers the head, and alerts when one keeper process has seen the same head wait longer
+   landing queues and consumes the VAA. The `basejump` relayer app calls `fulfillPending(destAsset)`
+   once the pool covers a lane's head, and alerts when one keeper process has seen the same head wait longer
    than 30 min (the default; see the relayer README's alert table).
-6. **Corridor isolation.** The receiver authorizes exactly one emitter per source chain.
+6. **Corridor isolation.** The receiver binds exactly one (chain, emitter), once.
+7. **Lane order.** Within a destination asset, payouts are paid in the order they were delivered.
+
+### Residual risk: a reorg that shifts basejump transfers
+
+The fast path is signed before the source chain finalizes (consistency 200 or 201). A reorg that
+re-includes the emitter's transfers in the same order produces a second VAA with the same sequence;
+the replay key refuses it, even when another NTT transfer on the manager moved and changed
+`transferSequence`. A reorg that **reorders, drops or inserts** the emitter's own transfers gives a
+re-included copy a new Wormhole sequence, so it hashes to a new key and both VAAs can be paid.
+Nothing on chain can tell the two apart at these consistency levels: the second payout comes out of
+the pool, and the settlement leg replenishes only the transfer the canonical chain kept. That is the price of a pre-finality fast path, bounded by the pool's float.
 
 ## Configuration
 
@@ -215,6 +257,26 @@ layout is unchanged, so the pool balance, routes, authorizations and queue carry
 replays the real VAAs waiting on the corridor. The `basejump` relayer can run before the motion
 enacts — its retry budget spans days — but a VAA that exhausts it needs a manual replay.
 
+The move to per-asset lanes is its own migration,
+[`basejump-landing-lanes`](../../migrations/definitions/basejump-landing-lanes/). It refuses unless
+the live queue is empty, and the TC's `upgradeToAndCall(impl, initializeLanes())` reverts if an entry
+was queued after the step ran; drain the old queue with `fulfillPending()` first. Enact its TC
+motion only after the `basejump` relayer that calls `fulfillPending(destAsset)` and the scan
+indexer that keys queued payouts on `(landing, destAsset, id)` are deployed. The upgrade removes
+`fulfillPending()`, so an older relayer cannot pay a queued payout; and ids restart per lane, so an
+indexer keyed on `(landing, id)` would merge a EURC and a USDC payout with the same id and could
+show a user another payout's state.
+
+Two more upgrades sit beside it: [`basejump-receiver-upgrade`](../../migrations/definitions/basejump-receiver-upgrade/)
+binds the live receiver to the Ethereum emitter inside the TC's upgrade call, and
+[`basejump-emitter-upgrade`](../../migrations/definitions/basejump-emitter-upgrade/) records the
+Ethereum TC Safe's `upgradeToAndCall(impl, setMinNetAmount(USDC, 1_000_000))`.
+
+Enact the emitter upgrade before the lanes. A payout below the existential deposit that queues behind
+a held head can never be paid and blocks its lane until `removeHead`; the emitter's minimum keeps it
+out, but not for VAAs signed before the upgrade, which never expire. Before the lanes motion, check
+that the emitter has no undelivered VAA below the deposit.
+
 **The authorization in step 3 is the go-live switch.** Until it lands, a delivered VAA reverts at
 `onlyAuthorizedBridge`, `processedVaas[hash]` rolls back, and the relay retries — so steps 1–2 are
 safe to run early and the corridor simply stays dark. Nothing is at risk in between.
@@ -237,7 +299,7 @@ Two legs, two different needs:
   tx hash, and retries for days because every failure short of a bad VAA is transient (invariants
   4 and 5), a receiver the TC has not upgraded or armed yet included. A VAA that exhausts the budget
   parks in the engine's failed queue and needs a manual replay. The same app pays queued payouts
-  with `fulfillPending()` (see the relayer README).
+  with `fulfillPending(destAsset)` (see the relayer README).
 
 ## Test coverage
 
@@ -246,7 +308,9 @@ Split by what each layer can actually observe.
 | Layer | Covers | Notes |
 | --- | --- | --- |
 | [`BasejumpEmitterTest`](../../contracts/test/basejump/BasejumpEmitterTest.sol) | fail-closed settlement, `SettlementRouteNotSet`, disarm-before-pull, delivery-price forwarding, no stale approval | mutation-checked: publishing before settling breaks it |
-| [`BasejumpLandingTest`](../../contracts/test/basejump/BasejumpLandingTest.sol) | pool accounting, queueing, `fulfillPending`, authorization | `0x0401` mocked |
+| [`BasejumpLandingTest`](../../contracts/test/basejump/BasejumpLandingTest.sol) | pool accounting, per-asset lanes, `fulfillPending`, `removeHead`, authorization | `0x0401` mocked |
+| [`BasejumpLandingUpgradeTest`](../../contracts/test/basejump/BasejumpLandingUpgradeTest.sol) | upgrade from the single-queue layout keeps slots 0-5; refused while that queue holds entries | |
+| [`BasejumpReceiverTest`](../../contracts/test/basejump/BasejumpReceiverTest.sol) | bind once, unbound refuses, replay key on (sequence, transfer), hash-keyed records still refuse | |
 | [`BasejumpIntegrationTest`](../../contracts/test/integration/BasejumpIntegrationTest.sol) | emitter → receiver → landing, fee split, pool binding, atomicity, replay, queueing | `0x0401` is `vm.mockCall`'d, so **balances do not move here** |
 | [`_probeBasejumpDelivery`](../../chopsticks/probes/_probeBasejumpDelivery.ts) | real message core, real asset-44 precompile, real `0x0401` dispatch, real balance movement, replay, shortfall | Substrate fork |
 

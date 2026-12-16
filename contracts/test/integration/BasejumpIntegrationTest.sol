@@ -127,7 +127,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         usdcHydration = new MockERC20();
 
         // Source deployment (Base). tokenBridge = 0x0 — the NTT path never reads it.
-        BasejumpEmitter sourceImpl = new BasejumpEmitter();
+        BasejumpEmitter sourceImpl = new BasejumpEmitter(200);
         basejumpBase = BasejumpEmitter(
             address(
                 new ERC1967Proxy(
@@ -156,6 +156,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         basejumpBase.setNttManager(address(usdcBase), address(nttManager));
         basejumpBase.setLanding(BasejumpTestHelpers.addressToBytes32(address(landing)));
         basejumpBase.setAssetFee(address(usdcBase), BASEJUMP_FEE);
+        basejumpBase.setMinNetAmount(address(usdcBase), 1e6);
 
         // ── Receiver config: trust the source, deliver into the landing ──
         //    setLandingDest is deliberately NEVER called — outbound stays inert.
@@ -248,7 +249,8 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         );
         basejumpHydration.completeTransfer(_vaa(expectedNet, transferSeq));
 
-        assertEq(landing.pendingTail(), 0, "a funded pool must not queue");
+        (, uint64 tail) = landing.lanes(address(usdcHydration));
+        assertEq(tail, 0, "a funded pool must not queue");
     }
 
     function testFeeDeductedCorrectly() public {
@@ -332,8 +334,9 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         );
         basejumpHydration.completeTransfer(_vaa(huge, 1));
 
-        assertEq(landing.pendingTail(), 1, "shortfall must queue");
-        assertEq(landing.pendingHead(), 0, "queued transfer must stay unfulfilled");
+        (uint64 head, uint64 tail) = landing.lanes(address(usdcHydration));
+        assertEq(tail, 1, "shortfall must queue");
+        assertEq(head, 0, "queued transfer must stay unfulfilled");
     }
 
     function testFulfillPendingAfterLiquidityRestored() public {
@@ -347,9 +350,10 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         emit IBasejumpLanding.PendingTransferFulfilled(
             0, address(usdcBase), address(usdcHydration), hydrationRecipient, huge
         );
-        landing.fulfillPending();
+        landing.fulfillPending(address(usdcHydration));
 
-        assertEq(landing.pendingHead(), landing.pendingTail(), "queue must be drained");
+        (uint64 head, uint64 tail) = landing.lanes(address(usdcHydration));
+        assertEq(head, tail, "queue must be drained");
     }
 
     // ─── Guards ─────────────────────────────────────────────────────
@@ -419,7 +423,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
     }
 
     function testLandingNotSet() public {
-        BasejumpEmitter impl = new BasejumpEmitter();
+        BasejumpEmitter impl = new BasejumpEmitter(200);
         BasejumpEmitter fresh = BasejumpEmitter(
             address(
                 new ERC1967Proxy(address(impl), abi.encodeCall(BasejumpEmitter.initialize, (address(this))))

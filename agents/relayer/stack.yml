@@ -139,7 +139,7 @@ services:
     image: galacticcouncil/relayer:latest
     command: [node, basejump/app.js]
     environment:
-      # Pays out of the landing via the receiver, and pays queued payouts with fulfillPending();
+      # Pays out of the landing via the receiver, and pays queued payouts with fulfillPending(asset);
       # its own key, off the other wallets' nonces.
       PRIVKEY: FILL THIS KEY ALWAYS
       RPC_HYDRATION: https://rpc.hydradx.cloud
@@ -147,10 +147,9 @@ services:
       # one submission's cost to warn below.
       DISCORD_WEBHOOK_URL: MAYBE FILL THIS URL OR REMOVE IT
       GAS_WARN_MULTIPLIER: '50'
-      # Optional: how often to check the landing's queue, and when to alert on a waiting payout.
+      # Optional: how often to check the landing's lanes, and when to alert on a waiting payout.
       QUEUED_PAYOUT_POLL_SECONDS: '60'
       QUEUED_PAYOUT_ALERT_MINUTES: '30'
-      QUEUED_PAYOUT_MAX_PER_RUN: '10'
       REDIS_HOST: redis
       SPY_ENDPOINT: spy:7073
       WORMHOLE_API_KEY: MAYBE FILL THIS KEY OR REMOVE IT
@@ -208,6 +207,31 @@ services:
       GAS_WARN_MULTIPLIER: '50'
       # 'off' stops this wallet's drain; the watchers keep alerting.
       PSM_KEEPER: 'on'
+      REDIS_HOST: redis
+      SPY_ENDPOINT: spy:7073
+      WORMHOLE_API_KEY: MAYBE FILL THIS KEY OR REMOVE IT
+    networks:
+      - default
+    logging:
+      driver: json-file
+    deploy:
+      labels:
+        swarmpit.service.deployment.autoredeploy: 'true'
+
+  app-ntt-base:
+    image: galacticcouncil/relayer:latest
+    command: [node, ntt-base/app.js]
+    environment:
+      # Its own Base wallet: the app refuses PRIVKEY_BASE's value, since two processes on one
+      # wallet take each other's nonces.
+      PRIVKEY_NTT_BASE: FILL THIS KEY ALWAYS
+      RPC_BASE: https://mainnet.base.org
+      # The Hydration EURC transceiver's last sequence already delivered on Base; read only on
+      # this namespace's first run.
+      FROM_SEQ_HYDRATION: FILL THIS SEQUENCE ALWAYS
+      NTT_BASE_GRACE_SECONDS: '900'
+      DISCORD_WEBHOOK_URL: MAYBE FILL THIS URL OR REMOVE IT
+      GAS_WARN_MULTIPLIER: '50'
       REDIS_HOST: redis
       SPY_ENDPOINT: spy:7073
       WORMHOLE_API_KEY: MAYBE FILL THIS KEY OR REMOVE IT
