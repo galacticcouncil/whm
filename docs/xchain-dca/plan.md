@@ -61,7 +61,7 @@ intents v2) is reused unchanged. Its items here are dependencies: D6, D7, W4, W5
 
 | Gate | Evidence |
 | --- | --- |
-| G1 fresh account, end to end | **Passed** on a fork of live Hydration: PRIME arrives at a fresh account address → `deployAndStart` → DCA, 2 trades → each forward reaches `OrderPublished` for the signed `0xN`. Fee paid in HOLLAR, ~0.002 per trade |
+| G1 fresh account, end to end | **Passed** on a fork of live Hydration: PRIME arrives at a fresh account address → `deployAndStart` → DCA, 2 trades → each forward reaches `OrderPublished` for the signed `0xN`. Fee paid in HOLLAR, ~0.002 per trade. After the deadline, `close()` without gas for a leftover sale skips it and still bridges the WETH; with gas it sells the leftover HOLLAR over the stored route and bridges it |
 | G2 address commitment | The entry contract's address equals the factory's for the same `(user, params)`; other params give another address. Tested; checked once more on the deployed pair |
 | G3 WETH depth | W5's target met |
 | G4 intents v2 | Ownership handoff, its own gates |

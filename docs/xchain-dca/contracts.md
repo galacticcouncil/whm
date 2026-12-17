@@ -65,9 +65,12 @@ It has no owner, holds nothing between calls and cannot be upgraded.
 - **Hydration, on a fork of the live chain:** the factory deploys, the account starts and sells its PRIME in
   the PRIME/HOLLAR pool, and two DCA trades each hand their ETH to intents v2, which publishes the order for
   the signed deposit address. The trades were submitted by the test, because Hydration's solver runs outside
-  the runtime. The DCA's fees are paid in HOLLAR, about 0.002 HOLLAR per trade.
+  the runtime. The DCA's fees are paid in HOLLAR, about 0.002 HOLLAR per trade. After the deadline, a close
+  without the gas for its leftover sale skips it and still bridges the WETH; with gas, it sells the leftover
+  HOLLAR and bridges it to the user.
 - **Ethereum, on a fork of mainnet:** the onramp mints exact amounts through Hastra's real vaults. The PRIME
-  bridge is not deployed yet, so the test uses a stand-in for it.
+  bridge is not deployed yet, so the test uses a stand-in for it. The optional gas goes through the live WETH
+  bridge.
 
 ## Not done yet
 
