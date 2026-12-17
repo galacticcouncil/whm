@@ -69,8 +69,8 @@ function receipt(status: "success" | "reverted", logs: ReturnType<typeof manager
 type OnChain = "open" | "done" | "queued";
 
 /**
- * Base as delivery sees it: the transfer's state per block, a queue that sends once and hands back
- * `mined`, and a record of every read and send.
+ * Base as delivery sees it: the transfer's state per block, a queue that sends once, the send
+ * mining as `mined`, and a record of every read and send.
  */
 function harness(opts: {
   state?: Partial<Record<string, OnChain>>;
@@ -90,6 +90,13 @@ function harness(opts: {
   const publicClient = {
     getBlockNumber: async (a?: { cacheTime?: number }) => (a?.cacheTime === 0 ? head : (opts.cached ?? HEAD)),
     simulateContract: async () => ({}),
+    // A block without a base fee prices the send as legacy.
+    getBlock: async () => ({}),
+    getGasPrice: async () => 1n,
+    waitForTransactionReceipt: async (a: { hash: Hash }) => {
+      assert.equal(a.hash, TX);
+      return opts.mined ?? receipt("success", [managerLog("TransferRedeemed")]);
+    },
     readContract: async (a: { functionName: string; blockNumber: bigint }) => {
       const at = a.blockNumber.toString();
       reads.push(at);
@@ -119,8 +126,7 @@ function harness(opts: {
         head = HEAD + 1n;
         return undefined;
       }
-      await task.submit(7, { kind: "legacy", gasPrice: 1n });
-      return opts.mined ?? receipt("success", [managerLog("TransferRedeemed")]);
+      await task.submit(7);
     },
   } as unknown as Queue;
   const clients = { publicClient, wallet, account: { address: MANAGER } } as unknown as ChainClients;

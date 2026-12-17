@@ -11,18 +11,6 @@ export type FeeOverrides =
   | { kind: "eip1559"; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
 
 /**
- * The write parameters for `fees`, always explicit so viem never falls back to its cached tx-type guess.
- *
- * @param fees Fees from `chainFees` or the queue.
- * @returns `gasPrice` alone, or both EIP-1559 fields.
- */
-export function feeParams(fees: FeeOverrides) {
-  return fees.kind === "legacy"
-    ? { gasPrice: fees.gasPrice }
-    : { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas };
-}
-
-/**
  * Hydration currently wants no priority fee, and some compatible RPCs do not expose
  * `eth_maxPriorityFeePerGas` at all — so fall back to zero rather than to a library default, which
  * would overpay on every submission.

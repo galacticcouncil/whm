@@ -1,3 +1,5 @@
+import type { Hash } from "viem";
+
 import { EVM_CHAIN_ID, WORMHOLE } from "../../chains";
 import { alerts, engineConfig } from "../../config";
 import type { ChainClients } from "../../clients/hydration";
@@ -7,7 +9,6 @@ import { onEmitter } from "../../engine/emitter";
 import { createAlerter } from "../../engine/notify";
 import { parkedAlert } from "../../engine/parked";
 import { createQueue, type Queue } from "../../engine/queue";
-import { assertSuccess } from "../../engine/receipt";
 import logger from "../../logger";
 import type { ChainId, Next, RelayerApp, RelayerCtx } from "../../types";
 
@@ -108,18 +109,39 @@ export function wireRoutes(
         sequence: vaa.sequence.toString(),
       });
 
-      // A delivery that simulated clean can still revert on chain (a pause or a spent limit landing
-      // first in the same block); the engine's retry simulates again and names it.
-      const receipt = await queue.add({
+      // The queue resolves a task once its transaction is broadcast, or once the work turns out to
+      // be done already, and never reads a receipt. A delivery that simulated clean can still
+      // revert on chain: a pause or a spent limit landing first in the same block, or a gas limit
+      // estimated on the other path. So keep the hash, read the receipt once the queue lets go of
+      // the task, and throw on a revert: the engine then retries the job with backoff, and the
+      // retry simulates again, so a pause is named and waited out and a delivery that someone else
+      // made reads as done. No hash means nothing was sent (the work was already done), so there
+      // is no receipt to read.
+      const sent: { hash?: Hash } = {};
+      await queue.add({
         label: route.name,
         logger: log,
-        submit: (n, fees) =>
-          receiveMessage(clients, receiverAbi, route.destinationContract, vaa.bytes, n, {
+        submit: async (n) =>
+          (sent.hash = await receiveMessage(clients, receiverAbi, route.destinationContract, vaa.bytes, n, {
             gasMarginBps: GAS_MARGIN_BPS,
-            fees,
-          }),
+          })),
       });
-      assertSuccess(receipt, `psm ${route.name}`);
+      if (sent.hash) {
+        const receipt = await clients.publicClient.waitForTransactionReceipt({ hash: sent.hash });
+        // viem follows a replacement at the same nonce and returns the replacing transaction's
+        // receipt, so a success here can belong to some other transaction. Only a receipt for this
+        // delivery's own hash counts. After a replacement the retry simulates again: when the
+        // replacement carried this same delivery (a gas bump), the message reads as processed and
+        // the retry resolves; when it carried anything else, the retry delivers.
+        if (receipt.transactionHash.toLowerCase() !== sent.hash.toLowerCase()) {
+          throw new Error(
+            `psm ${route.name}: delivery ${sent.hash} was replaced by ${receipt.transactionHash}`,
+          );
+        }
+        if (receipt.status !== "success") {
+          throw new Error(`psm ${route.name}: delivery ${sent.hash} reverted on chain`);
+        }
+      }
       return next();
     }
 

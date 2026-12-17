@@ -42,6 +42,8 @@ export interface PayoutKeeperDeps {
   alertAfterMs: number;
   /** Most payouts one run sends before leaving the rest to the next poll. Default 10. */
   maxPerRun?: number;
+  /** How long to wait for a sent call's receipt before leaving it to the next tick. */
+  receiptTimeoutMs: number;
   /** Alert sink for every WARN and OK message (rules in the README's alert table). */
   notify(message: string): Promise<unknown>;
   /** Clock, injectable for the fork probe. */
@@ -99,17 +101,17 @@ export const MAX_REVERT_PAUSE_MS = 6 * 60 * 60_000;
  * (`withdraw` or an upgrade). While the pool is short or the simulation reverts, the keeper
  * sends nothing for it.
  *
- * Within one process, head `i` is sent again only after the queue lets go of its call: it hands
- * back the call's receipt, or rejects once nothing the call sent can mine, or once the node it reads
- * holds nothing at the nonce; a send then goes again at the same nonce, so at most one mines. A
- * receipt that shows a revert allows another send, and after `MAX_REVERTS_PER_HEAD` such reverts
- * nothing is sent for `i` for a growing pause.
+ * Within one process, an unobserved send is never repeated blindly: after a send for head `i`
+ * (recorded in `Head.sent`, in process memory), nothing is sent again until either the head moves
+ * past `i` or the call's receipt shows it reverted, and after `MAX_REVERTS_PER_HEAD` such reverts
+ * nothing is sent for `i` for a growing pause. A call that is never mined (dropped, or stuck
+ * behind a nonce gap) leaves this process checking its receipt; it does not send a second one.
  *
  * @param deps Clients, the shared queue, the landing and the alert policy.
  * @returns `poke` to run one pass now, `start` to run passes on a timer.
  */
 export function createPayoutKeeper(deps: PayoutKeeperDeps) {
-  const { clients, queue, landing, alertAfterMs, notify } = deps;
+  const { clients, queue, landing, alertAfterMs, receiptTimeoutMs, notify } = deps;
   const maxPerRun = deps.maxPerRun ?? 10;
   const { publicClient, account } = clients;
   const now = deps.now ?? Date.now;
@@ -258,18 +260,19 @@ export function createPayoutKeeper(deps: PayoutKeeperDeps) {
         ? `${amount} units of unmapped ${sourceAsset}`
         : await describe(destAsset, amount);
 
-    // A call of ours mined for this same head while the head read lags. Sending again could pay
-    // the NEXT entry by accident of timing, so read its receipt instead.
+    // A call this process sent for this same head and has not seen mined. Re-sending it unobserved
+    // could pay the NEXT entry by accident of timing, so wait for the receipt instead.
     if (current.sent) {
       const receipt = await publicClient
         .getTransactionReceipt({ hash: current.sent })
         .catch(() => undefined);
       if (!receipt) {
-        log.info(`#${h}: fulfillPending ${current.sent} receipt not readable yet, checking`);
+        log.info(`#${h}: fulfillPending ${current.sent} not mined yet, checking`);
         await alertIfOverdue(
           current,
           what,
-          `fulfillPending ${current.sent} mined, its receipt not readable yet`,
+          `fulfillPending ${current.sent} sent, not seen mined. If it was dropped, every later ` +
+            `send of this app, deliveries included, waits behind its nonce`,
         );
         return false;
       }
@@ -332,33 +335,42 @@ export function createPayoutKeeper(deps: PayoutKeeperDeps) {
       return false;
     }
 
-    let receipt;
-    try {
-      receipt = await queue.add({
-        label: `basejump queued payout #${h}`,
-        logger: log,
-        submit: async (n, fees) => {
-          current.sent = await submit(
-            clients,
-            { to: landing, abi: landingAbi, functionName: "fulfillPending", args: [] },
-            n,
-            { fees },
-          );
-          return current.sent;
-        },
-      });
-    } catch (e) {
-      // The queue rejects once nothing this call sent can mine, or once the node it reads holds
-      // nothing at the nonce; a send then goes again at the same nonce, so at most one mines.
-      current.sent = undefined;
-      throw e;
+    const sent: { hash?: Hash } = {};
+    await queue.add({
+      label: `basejump queued payout #${h}`,
+      logger: log,
+      // `current.sent` is set here, the moment the send returns a hash, so it survives a queue whose
+      // `add` rejects after the transaction went out.
+      submit: async (n) => {
+        sent.hash = await submit(
+          clients,
+          { to: landing, abi: landingAbi, functionName: "fulfillPending", args: [] },
+          n,
+        );
+        current.sent = sent.hash;
+        return sent.hash;
+      },
+    });
+    if (!sent.hash) return false;
+
+    const receipt = await publicClient
+      .waitForTransactionReceipt({ hash: sent.hash, timeout: receiptTimeoutMs })
+      .catch(() => undefined);
+    if (!receipt) {
+      log.info(`#${h}: fulfillPending ${sent.hash} sent, receipt not seen yet`);
+      return false;
     }
-    if (!receipt) return false;
+    // viem follows a replacement at the same nonce; only this call's own receipt counts.
+    if (receipt.transactionHash.toLowerCase() !== sent.hash.toLowerCase()) {
+      log.warn(`#${h}: fulfillPending ${sent.hash} was replaced by ${receipt.transactionHash}`);
+      current.sent = undefined;
+      return false;
+    }
     if (receipt.status === "success") {
-      log.info(`#${h}: fulfillPending ${receipt.transactionHash} mined`);
+      log.info(`#${h}: fulfillPending ${sent.hash} mined`);
       return true;
     }
-    log.warn(`#${h}: fulfillPending ${receipt.transactionHash} reverted on chain; nothing was paid`);
+    log.warn(`#${h}: fulfillPending ${sent.hash} reverted on chain; nothing was paid`);
     current.sent = undefined;
     current.reverts++;
     return false;

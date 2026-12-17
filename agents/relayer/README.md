@@ -155,8 +155,11 @@ route's source emitter.
 Reverts are named by [abi.ts](src/apps/psm/abi.ts). A second signed copy of a message a receiver
 already consumed (`MessageAlreadyProcessed`, which a source-chain reorg can cause) is done;
 everything else is retried. That includes a delivery that simulated clean and then mined as
-reverted: the queue hands back the delivery's receipt and the handler throws on a revert, so the
-engine retries the job.
+reverted, which the queue alone counts as done once the transaction is broadcast: the handler reads
+each receipt and throws on a revert, so the engine retries the job. The receipt has to be for the
+transaction the delivery sent. viem's receipt wait follows a transaction replaced at the same nonce
+and returns the replacement's receipt, which the handler refuses, so a replaced delivery is retried
+rather than counted as landed.
 
 The retry budget is 250 attempts with a backoff of 2^attempt x 60 s capped at 30 min, about 5.1 days,
 because a delivery can fail for as long as a claims pause lasts and the contracts keep the VAA
@@ -165,12 +168,27 @@ nothing re-queues it, a restart included: the spy does not replay, the missed-VA
 counts the sequence as seen, and the job id exists. Recover by submitting the VAA bytes to
 `receiveMessage` yourself (the call is permissionless), or by retrying the failed job in Redis.
 
-Every app sends through the shared queue ([queue.ts](src/engine/queue.ts)), one transaction in
-flight per wallet. The queue moves past a nonce only once a transaction at it has mined, and hands
-the task the receipt of its own send. A send that has not mined within a minute is sent again at the
-same nonce with fees raised 12.5%, up to ten times, so a send stuck underpriced is replaced instead
-of holding the wallet. A task that holds the lane for five rounds is alerted once. A nonce spent by
-a transaction the task did not send rejects the task, and the engine's retry simulates again.
+A receipt that does not appear within viem's 180 s default fails the attempt, and the engine retries
+the job while the first transaction may still be pending. What the retry does then depends on the
+node, because viem simulates it against the latest block but sends `eth_estimateGas` with no block
+tag, so the node's own default decides:
+
+- If that default is the latest block, the retry broadcasts a duplicate. It reverts once the first
+  transaction lands (the duplicate pays for the core's signature check, then fails at the replay
+  guard), so the cost is one reverted transaction's gas per retry that ran in that window. Nothing
+  is delivered twice: the receivers refuse a message they already consumed.
+- If that default is the pending block (anvil's is), the estimate sees the first transaction and
+  reverts as already processed, so the retry counts the job done with nothing mined. Should that
+  transaction be evicted from the pool afterwards, the delivery is lost and its job is complete;
+  recover it as a parked job is recovered, by submitting the VAA to `receiveMessage`.
+- A transaction that leaves the pool without mining leaves a gap in the wallet's nonce. The shared
+  queue reads the nonce at start and reloads it only on "nonce too low", so the gap holds back every
+  later transaction from that wallet until the process restarts. This is in the shared queue, not
+  in the psm app, and every app on the queue has it.
+
+Closing this takes two changes: the handler remembering each message's in-flight transaction, so a
+retry checks that transaction before it sends another, and the queue resynchronising its nonce when a
+sent transaction disappears from the pool.
 
 `psm-hydration` signs with `PRIVKEY`, a key of its own like every other Hydration app's; `psm-base`
 signs with `PRIVKEY_BASE`, which never falls back to `PRIVKEY`. Nothing compares the keys across
@@ -203,8 +221,10 @@ PSM transaction, deliveries included, carries a 20% gas margin: both contracts w
   sweep of twenty older ids per tick for one a reorg revived. Flushes, oldest first, what fits the
   bucket's headroom and the inbound allowance read once per tick, up to five per tick, each waiting
   for its receipt.
-- **One keeper transaction in flight.** Keepers send through the shared queue and wait for the
-  receipt; a transaction that mines as reverted fails the tick.
+- **One keeper transaction in flight.** The next is sent only once it has mined; one unmined for
+  10 minutes is alerted, since an unmined transaction holds back the wallet's whole nonce lane. Once
+  its nonce is spent with no receipt for its hash, it was replaced (the usual fix for a stuck
+  transaction), and the keeper goes on.
 - **Watchers.** psm-base: the vault's pause flags, the Base Wormhole message fee (non-zero breaks
   every fee-cap return), the reserve against principal + owed + unpayable (read at one block, alerted
   on the second short tick in a row), the books (principal

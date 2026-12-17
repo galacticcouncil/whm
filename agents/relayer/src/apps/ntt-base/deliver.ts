@@ -3,7 +3,6 @@ import { decodeEventLog, isAddressEqual, parseAbi, toHex, type Address, type Has
 import { submit, type ChainClients } from "../../clients/hydration";
 import { isForManager, isNttTransfer, managerDigest, transferToChain, vaaHash } from "../../engine/ntt";
 import type { Queue } from "../../engine/queue";
-import { assertSuccess } from "../../engine/receipt";
 import { NotYetDue } from "../../engine/retry";
 import type logger from "../../logger";
 import type { ParsedVaa } from "../../types";
@@ -109,11 +108,14 @@ export async function deliverOutbound(route: OutboundNttRoute, vaa: ParsedVaa, d
       ? { to: route.manager, functionName: "completeInboundQueuedTransfer", args: [digest] }
       : { to: route.transceiver, functionName: "receiveMessage", args: [toHex(vaa.bytes)] };
   const label = `${route.token} ${call.functionName} ${digest}`;
-  const receipt = await d.queue.add({
+  // The queue resolves once the send is out, without a hash when it refused the send as done.
+  let hash: Hash | undefined;
+  await d.queue.add({
     label,
     logger: d.log,
-    submit: (n, fees) => submit(d.clients, { ...call, abi: deliverAbi }, n, { fees }),
+    submit: async (n) => (hash = await submit(d.clients, { ...call, abi: deliverAbi }, n)),
   });
+  const receipt = hash ? await publicClient.waitForTransactionReceipt({ hash }) : undefined;
   if (!receipt) {
     // A refusal as done proves the VAA was consumed, not that the rate limit let the payment through.
     const after = await read(await publicClient.getBlockNumber({ cacheTime: 0 }));
@@ -121,7 +123,7 @@ export async function deliverOutbound(route: OutboundNttRoute, vaa: ParsedVaa, d
     if (after.kind === "queued") throw new NotYetDue(after.completableAt);
     throw new Error(`${label}: refused as done, but the transfer reads open`);
   }
-  assertSuccess(receipt, label);
+  if (receipt.status !== "success") throw new Error(`${label}: ${receipt.transactionHash} reverted on chain`);
 
   const verdict = managerVerdict(receipt, route.manager, digest);
   if (verdict === "redeemed") return "delivered";

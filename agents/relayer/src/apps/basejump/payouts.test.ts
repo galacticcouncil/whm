@@ -36,6 +36,7 @@ function world() {
     // what happens on writeContract: "mine" now, "hold" (never mined unless released), or custom
     onSend: (hash: string) => w.mine(hash),
     onWait: async (_hash: string) => {},
+    replaceWith: undefined as undefined | ((hash: string) => Rcpt | undefined),
     enqueue(amount: bigint) {
       w.amounts.set(w.tail, amount);
       w.tail++;
@@ -98,6 +99,10 @@ function world() {
     async waitForTransactionReceipt({ hash }: any) {
       w.reads++;
       await w.onWait(hash);
+      if (w.replaceWith) {
+        const r = w.replaceWith(hash);
+        if (r) return r;
+      }
       const r = w.receipts.get(hash);
       if (!r) throw new Error("timeout");
       return r;
@@ -118,15 +123,10 @@ function world() {
       return hash;
     },
   };
-  // As engine/queue: the receipt of the task's own send, or a rejection once nothing it sent can
-  // mine (here: a send not mined by the end of its wait counts as one whose nonce another took).
   let nonce = 0;
   const queue: any = {
     async add(task: any) {
-      const hash = await task.submit(nonce++);
-      const r = await publicClient.waitForTransactionReceipt({ hash }).catch(() => undefined);
-      if (r?.transactionHash !== hash) throw new Error(`nonce spent; no send of this task mined`);
-      return r;
+      await task.submit(nonce++);
     },
   };
   return { w, clients: { publicClient, wallet, account: { address: "0x01" } } as any, queue };
@@ -139,6 +139,7 @@ function keeperFor(env: ReturnType<typeof world>, clock: { t: number }, extra: a
     queue: env.queue,
     landing: LANDING,
     alertAfterMs: 30 * MIN,
+    receiptTimeoutMs: 1,
     notify: async (m) => void posts.push(m),
     now: () => clock.t,
     ...extra,
@@ -232,41 +233,28 @@ test("S3b race lost, then a short pool: 1 send over 20 pokes", async () => {
   assert.equal(e.w.head, 1n);
 });
 
-test("S4 another transaction spends the payout's nonce: the round ends, the next poke pays every head", async () => {
+test("S4 a replacement receipt (other hash, success) is not progress: round ends after 1 send", async () => {
   const e = world();
   for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
   const { k } = keeperFor(e, { t: 0 });
-  e.w.onSend = () => {}; // ours never mines: the queue rejects
+  e.w.onSend = () => {}; // ours never mines
+  e.w.replaceWith = () => ({ transactionHash: "0x" + "ee".repeat(32), status: "success" });
   await k.poke();
   assert.equal(e.w.sends.length, 1);
-  assert.equal(e.w.head, 0n);
-  e.w.onSend = (h) => e.w.mine(h);
-  await k.poke();
-  assert.equal(e.w.sends.length, 4);
-  assert.equal(e.w.head, 3n);
 });
 
-test("S5 a send the queue still holds: pokes meanwhile send nothing more", async () => {
+test("S5 an unmined send: 1 send over 51 pokes, 5 reads per poke", async () => {
   const e = world();
   for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
-  const { k } = keeperFor(e, { t: 0 }, { maxPerRun: 1 });
-  let release!: () => void;
-  const gate = new Promise<void>((r) => (release = r));
+  const { k } = keeperFor(e, { t: 0 });
   e.w.onSend = () => {};
-  e.w.onWait = async (h) => {
-    await gate;
-    e.w.mine(h);
-  };
-  const first = k.poke();
-  for (let i = 0; i < 50; i++) void k.poke();
-  await new Promise((r) => setTimeout(r, 10));
+  await k.poke();
+  const r0 = e.w.reads;
+  for (let i = 0; i < 50; i++) await k.poke();
   assert.equal(e.w.sends.length, 1);
-  release();
-  await first;
-  assert.ok(e.w.head >= 1n);
-  assert.ok(distinctHeads(e));
+  assert.equal((e.w.reads - r0) / 50, 5);
 });
 
 test("S6 an unpayable head (dispatch fails) behind a funded pool: 0 sends over 50 pokes", async () => {
@@ -297,47 +285,43 @@ test("S7 a success, then an on-chain revert of the next head ends the round at 2
   assert.equal(e.w.head, 1n);
 });
 
-test("S11 a payout that mines reverted (a delivery spent the float): the next poke pays", async () => {
+test("S11 receipt not seen in-pass, later mined reverted: the next poke observes it and pays", async () => {
   const e = world();
   e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
   const { k } = keeperFor(e, { t: 0 });
-  e.w.onSend = (h) => {
-    e.w.pool = 0n;
-    e.w.mine(h);
-    e.w.pool = 100_000_000n;
-  };
+  const held: string[] = [];
+  e.w.onSend = (h) => void held.push(h);
   await k.poke();
-  assert.equal(e.w.head, 0n);
+  // mine it as a revert (a delivery spent the float), then refill
+  e.w.pool = 0n;
+  e.w.mine(held[0]);
+  e.w.pool = 100_000_000n;
   e.w.onSend = (h) => e.w.mine(h);
   await k.poke();
   assert.equal(e.w.sends.length, 2);
   assert.equal(e.w.head, 1n);
 });
 
-test("S13 queue.add rejects after the send went out (its nonce spent by another): the head goes again", async () => {
+test("S13 queue.add rejects after the send went out: no second send while unobserved", async () => {
   const e = world();
   for (let i = 0; i < 3; i++) e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
   const { k } = keeperFor(e, { t: 0 });
+  e.w.onSend = () => {}; // never observed mined
   let nonce = 0;
-  let rejectNext = true;
   e.queue.add = async (task: any) => {
-    const hash = await task.submit(nonce++);
-    if (rejectNext) {
-      rejectNext = false;
-      e.w.receipts.delete(hash); // never mines: another transaction took the nonce
-      throw new Error("nonce spent; no send of this task mined");
-    }
-    return e.w.receipts.get(hash);
+    await task.submit(nonce++);
+    throw new Error("unproven");
   };
-  e.w.onSend = () => {};
-  await k.poke();
+  for (let i = 0; i < 30; i++) await k.poke();
   assert.equal(e.w.sends.length, 1);
+  e.w.mine(e.w.sends[0].hash);
   e.w.onSend = (h) => e.w.mine(h);
-  for (let i = 0; i < 3; i++) await k.poke();
+  for (let i = 0; i < 10; i++) await k.poke();
+  assert.equal(e.w.sends.length, 3);
   assert.equal(e.w.head, 3n);
-  assert.equal(e.w.sends.length, 4);
+  assert.ok(distinctHeads(e));
 });
 
 // ── Alert table, row head `waiting` ──
@@ -397,21 +381,17 @@ test("S9 waiting, dispatch fails: 1 post in 24 h with 145 entries arriving behin
   assert.equal(e.w.tail - e.w.head, 146n);
 });
 
-test("B1 waiting, own payout mined but the head read lags and its receipt is unreadable: 1 post at 30 min, never a second send", async () => {
+test("B1 waiting, own send has no receipt: 1 post at 30 min at the head, never a second send", async () => {
   const e = world();
   e.w.enqueue(2_000_000n);
   e.w.pool = 100_000_000n;
-  // Mined as far as the queue saw; the landing's head never moves for this keeper's reads.
-  e.w.onSend = (h) => void e.w.receipts.set(h, { transactionHash: h, status: "success" });
-  e.clients.publicClient.getTransactionReceipt = async () => {
-    throw new Error("not found");
-  };
+  e.w.onSend = () => {};
   const clock = { t: 0 };
   const { k, posts } = keeperFor(e, clock);
   for (clock.t = 0; clock.t <= 120 * MIN; clock.t += MIN) await k.poke();
   assert.equal(e.w.sends.length, 1);
   assert.equal(posts.length, 1);
-  assert.match(posts[0], /head-blocking for 30 min/);
+  assert.match(posts[0], /head-blocking for 30 min .*not seen mined/);
 });
 
 // ── Alert table, row head `reverting` ──

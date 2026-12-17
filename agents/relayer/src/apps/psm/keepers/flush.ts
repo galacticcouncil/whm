@@ -4,7 +4,7 @@ import { revertName } from "../../../engine/revert";
 
 import { facilitatorKeeperAbi, ghoAbi } from "../abi";
 import { FLUSH_MAX_PER_TICK, FLUSH_SCAN_BATCH, FLUSH_SWEEP_BATCH } from "../config";
-import { isRevert, sendAndWait, type KeeperCtx } from "./common";
+import { checkInflight, isRevert, sendAndWait, type Inflight, type KeeperCtx } from "./common";
 
 export interface FlushTarget {
   facilitator: Address;
@@ -27,6 +27,7 @@ export interface FlushState {
   frontier: bigint;
   sweep: bigint;
   live: Set<bigint>;
+  inflight?: Inflight;
 }
 
 export function flushState(target: FlushTarget): FlushState {
@@ -34,6 +35,7 @@ export function flushState(target: FlushTarget): FlushState {
 }
 
 export type FlushOutcome =
+  | { kind: "inflight" }
   | { kind: "paused" }
   | { kind: "idle" }
   | { kind: "scanned"; live: bigint[]; flushed: bigint[]; skipped: bigint[] };
@@ -49,6 +51,11 @@ export type FlushOutcome =
  */
 export async function flushTick(ctx: KeeperCtx, target: FlushTarget, state: FlushState): Promise<FlushOutcome> {
   const { facilitator, hollar, scale } = target;
+
+  if (state.inflight) {
+    if ((await checkInflight(ctx, state.inflight)).kind === "pending") return { kind: "inflight" };
+    state.inflight = undefined;
+  }
 
   // Every read at one block: an RPC pool node a block behind would read a just-queued id below the
   // tail as empty, and the frontier would move past it.
@@ -136,6 +143,10 @@ export async function flushTick(ctx: KeeperCtx, target: FlushTarget, state: Flus
     flushed.push(id);
     headroom -= amount * scale;
     inbound -= amount;
+    if (sent.inflight) {
+      state.inflight = sent.inflight;
+      break;
+    }
   }
   return { kind: "scanned", live: live.map(([id]) => id), flushed, skipped };
 }

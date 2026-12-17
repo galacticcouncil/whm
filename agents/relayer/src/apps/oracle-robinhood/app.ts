@@ -7,10 +7,8 @@ import { alerts, engineConfig, privateKey } from "../../config";
 import { createApp } from "../../engine/app";
 import { onEmitter } from "../../engine/emitter";
 import { createQueue } from "../../engine/queue";
-import { assertSuccess } from "../../engine/receipt";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
-import { feeParams, type FeeOverrides } from "../../utils/fees";
 
 import { receiverAbi } from "./abi";
 import { APP_NAME, FROM_SEQUENCE, RETRIES, RPC_ROBINHOOD } from "./config";
@@ -55,10 +53,9 @@ async function start(): Promise<void> {
    * @param to The route's OracleReceiver.
    * @param vaaBytes The guardian-signed VAA.
    * @param n Nonce to submit under.
-   * @param fees The queue's fees for this send.
    * @returns The transaction hash.
    */
-  async function receiveMessage(to: Address, vaaBytes: Buffer, n: number, fees?: FeeOverrides): Promise<Hash> {
+  async function receiveMessage(to: Address, vaaBytes: Buffer, n: number): Promise<Hash> {
     const args = [`0x${vaaBytes.toString("hex")}`] as const;
 
     await publicClient.simulateContract({
@@ -77,7 +74,6 @@ async function start(): Promise<void> {
       nonce: n,
       chain: robinhood,
       account,
-      ...(fees ? feeParams(fees) : {}),
     });
   }
 
@@ -89,13 +85,11 @@ async function start(): Promise<void> {
       sequence: vaa.sequence.toString(),
     });
 
-    const label = `${route.source} oracle`;
-    const receipt = await queue.add({
-      label,
+    await queue.add({
+      label: `${route.source} oracle`,
       logger: log,
-      submit: (n, fees) => receiveMessage(route.receiver, vaa.bytes, n, fees),
+      submit: (n) => receiveMessage(route.receiver, vaa.bytes, n),
     });
-    assertSuccess(receipt, label);
     return next();
   }
 

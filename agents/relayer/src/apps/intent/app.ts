@@ -9,12 +9,10 @@ import { createApp } from "../../engine/app";
 import { onEmitter } from "../../engine/emitter";
 import { isNttTransfer, settlementAmount, settlementSequence } from "../../engine/ntt";
 import { createQueue } from "../../engine/queue";
-import { assertSuccess } from "../../engine/receipt";
 import { isDone, revertName } from "../../engine/revert";
 import { fetchVaa, normalizeTxHash } from "../../engine/vaa";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
-import { feeParams, type FeeOverrides } from "../../utils/fees";
 
 import { receiverAbi } from "./abi";
 import {
@@ -106,7 +104,7 @@ async function start(): Promise<void> {
    * named error before a nonce is spent — the queue then classifies it (already redeemed, sequence
    * mismatch, settlement not released) rather than burning gas.
    */
-  async function forward(nttVaa: Buffer, instructionVaa: Buffer, fee: bigint, nonce: number, fees?: FeeOverrides) {
+  async function forward(nttVaa: Buffer, instructionVaa: Buffer, fee: bigint, nonce: number) {
     const args = orderArgs(nttVaa, instructionVaa, fee);
 
     await eth.simulateContract({
@@ -125,7 +123,6 @@ async function start(): Promise<void> {
       nonce,
       chain: mainnet,
       account,
-      ...(fees ? feeParams(fees) : {}),
     });
   }
 
@@ -205,12 +202,11 @@ async function start(): Promise<void> {
         `fee ${fee} <= ${order.maxRelayFee} (attempt ${attempt}/${RETRIES})`,
     );
 
-    const receipt = await queue.add({
+    await queue.add({
       label: `order ${sequence}`,
       logger: log,
-      submit: (n, fees) => forward(vaa.bytes, instructionVaa, fee, n, fees),
+      submit: (n) => forward(vaa.bytes, instructionVaa, fee, n),
     });
-    assertSuccess(receipt, `order ${sequence}`);
     return next();
   }
 

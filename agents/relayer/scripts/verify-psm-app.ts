@@ -1230,6 +1230,7 @@ async function main() {
       replaced.sent === 1 &&
         replaced.nexted === 0 &&
         replacedMsg.includes("mint") &&
+        replacedMsg.includes("was replaced by") &&
         replacedMsg.includes("33".repeat(32)),
       "receipt: a delivery whose receipt is for another transaction (a replacement) rejects the handler for a retry, naming the route",
       () => console.log("  ", { ...replaced, message: replacedMsg || "(did not throw)" }),

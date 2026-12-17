@@ -6,7 +6,6 @@ import { hydrationClients, receiveMessage } from "../../clients/hydration";
 import { createApp } from "../../engine/app";
 import { notifyDiscord } from "../../engine/notify";
 import { createQueue } from "../../engine/queue";
-import { assertSuccess } from "../../engine/receipt";
 import logger from "../../logger";
 import type { Next, RelayerCtx } from "../../types";
 
@@ -16,6 +15,7 @@ import {
   QUEUED_PAYOUT_ALERT_MS,
   QUEUED_PAYOUT_MAX_PER_RUN,
   QUEUED_PAYOUT_POLL_MS,
+  QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS,
   RETRIES,
   RETRY_BASE_MS,
   RETRY_MAX_MS,
@@ -76,6 +76,7 @@ async function start(): Promise<void> {
       landing,
       alertAfterMs: QUEUED_PAYOUT_ALERT_MS,
       maxPerRun: QUEUED_PAYOUT_MAX_PER_RUN,
+      receiptTimeoutMs: QUEUED_PAYOUT_RECEIPT_TIMEOUT_MS,
       notify: (message) => notifyDiscord(alerting.discordWebhook, message),
     });
   });
@@ -97,13 +98,11 @@ async function start(): Promise<void> {
       recipient: payout.recipient,
     });
 
-    const label = `${route.source} basejump #${vaa.sequence}`;
-    const receipt = await queue.add({
-      label,
+    await queue.add({
+      label: `${route.source} basejump #${vaa.sequence}`,
       logger: log,
-      submit: (n, fees) => receiveMessage(clients, receiverAbi, route.receiver, vaa.bytes, n, { fees }),
+      submit: (n) => receiveMessage(clients, receiverAbi, route.receiver, vaa.bytes, n),
     });
-    assertSuccess(receipt, label);
     // A delivery may have queued its payout, or the pool may have been refilled since the last
     // pass. Not awaited: the keeper never throws, and the delivery's job is already done.
     for (const keeper of keepers) void keeper.poke();
