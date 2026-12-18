@@ -1,16 +1,16 @@
-# Crosschain DCA on HOLLAR
+# Crosschain DCA on PRIME
 
 A user on Ethereum pays USDC once and gets a DCA into ZEC. PRIME is minted from the USDC and bridged to
-Hydration, where it is sold for HOLLAR, and that HOLLAR funds the DCA. The PRIME goes into the PRIME/HOLLAR pool.
+Hydration, where the DCA sells it slice by slice. PRIME not yet sold keeps its yield.
 
 Status: contracts built and tested on forks of both chains, not deployed. The DCA side (Hydration's DCA engine and
 intents v2) exists.
 
 ## What the user does
 
-In our app the user picks the amount, the number of slices and how often, a minimum price, and their ZEC address.
-Their Ethereum wallet then signs one message, approves USDC and sends one transaction to our entry contract. The
-same transaction can send a little ETH to the user's own address on Hydration, as gas in case they want to stop the
+In our app the user picks the amount, the number of slices and how often, and their ZEC address. Their Ethereum
+wallet then signs one message, approves USDC and sends one transaction to our entry contract. The same transaction
+sends a little ETH (0.0005 by default) to the user's own address on Hydration, as gas in case they want to stop the
 DCA there. ZEC then arrives as the slices fill. Entry needs a regular wallet: the message is checked as a plain
 signature.
 
@@ -18,7 +18,7 @@ signature.
 
 ```
 Ethereum                                 Hydration                                                NEAR
-USDC → entry contract: PRIME → PRIME bridge → DCA account → PRIME sold for HOLLAR → DCA: HOLLAR → ETH → intents v2 → ZEC
+USDC → entry contract: PRIME → PRIME bridge → DCA account → DCA: PRIME → ETH → intents v2 → ZEC
 ```
 
 1. **Entry (Ethereum).** Our entry contract checks the user's signed message, mints exactly the chosen amount of
@@ -28,13 +28,14 @@ USDC → entry contract: PRIME → PRIME bridge → DCA account → PRIME sold f
    is known before anything arrives. It has no private key. Only the user's own address can stop the DCA or
    withdraw, paying Hydration gas in ETH.
 3. **Start.** Our relayer reads the user's choices from the entry transaction and starts the account once the PRIME
-   has arrived. It sells the PRIME for HOLLAR in the PRIME/HOLLAR pool, keeps a small HOLLAR reserve for fees, and
-   creates the DCA.
-4. **DCA.** Each period, Hydration's DCA engine sells one slice of HOLLAR for ETH, and intents v2 carries the ETH to
-   NEAR, buys ZEC and sends it to the user.
+   has arrived. It keeps a small PRIME reserve for fees and creates the DCA. Nothing is sold up front.
+4. **DCA.** Each period, Hydration's DCA engine sells one slice of PRIME for ETH, through the PRIME/HOLLAR pool, and
+   intents v2 carries the ETH to NEAR, buys ZEC and sends it to the user. The first slice sells right after the start.
+   Every slice is checked against the live price and waits if it would lose more than the allowed slippage (3 %).
 
 If a step on Hydration fails, the funds wait in the DCA account. The user can stop the DCA and withdraw, and after
-the deadline anyone can close the account toward the user's Ethereum address. Unfilled ZEC purchases on NEAR are
+the deadline anyone can close the account, which returns what is left, unsold, to the user's own address on
+Hydration. Unfilled ZEC purchases on NEAR are
 refunded after their deadline.
 
 ## Leaving Hydration
@@ -56,17 +57,16 @@ and SDK support · monitoring and review.
 ## Cost to the user
 
 - Ethereum gas for the approval and the entry transaction; PRIME at the vaults' price, with no swap; no bridge fees.
-- The PRIME → HOLLAR sale currently pays ~0.27 % extra. Large inflows push the pool's PRIME price down until
-  arbitrage takes the PRIME out.
-- A $10k DCA in 10 slices costs about 1.0 %: ~0.73 % the HOLLAR → ETH trade on Hydration, 0.20 % our fee, the rest
-  relay and delivery. ETH liquidity on Hydration keeps slices to ~1–2k HOLLAR for now.
+- A $10k DCA in 10 slices costs about 0.7 %: ~0.46 % the PRIME → ETH trade on Hydration (~0.8 % for the trade, less
+  ~0.3 % the pool currently pays over PRIME's price), 0.20 % our fee, the rest relay and delivery. ETH liquidity on
+  Hydration keeps slices to ~1–2k PRIME for now.
 
 ## Open
 
 - **Two stores behind one asset:** an exit larger than a chain's store waits until transfers in from that chain
   refill it, and a price gap between the two chains' PRIME drains the dearer store.
-- **Delivery of what a close sends to Ethereum:** no relayer route does it yet, so the user claims it on Ethereum.
-- **Outside this work:** intents v2 ownership handed over (it is merged); one real DCA started from HOLLAR before
+- **Gas after a close:** a wallet with no ETH on Hydration can move the returned PRIME only through our app.
+- **Outside this work:** intents v2 ownership handed over (it is merged); one real DCA started from PRIME before
   launch.
 
 Detail: [contracts.md](contracts.md) (how the contracts work) · [spec.md](spec.md) (work and efficiency) ·

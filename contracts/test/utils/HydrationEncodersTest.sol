@@ -5,12 +5,8 @@ import {Test} from "forge-std/Test.sol";
 
 import {HydrationIntent} from "../../src/utils/hydration/HydrationIntent.sol";
 import {HydrationMultiPayment} from "../../src/utils/hydration/HydrationMultiPayment.sol";
-import {HydrationRouter} from "../../src/utils/hydration/HydrationRouter.sol";
 
 contract HydrationEncodersTest is Test {
-    // Router.Routes(43, 222) as stored on Hydration: [Stableswap(143): 43 → 222]
-    bytes constant PRIME_HOLLAR_ROUTE = hex"04028f0000002b000000de000000";
-
     function _forwardData() internal pure returns (bytes memory data) {
         data = new bytes(300);
         for (uint256 i; i < data.length; i++) {
@@ -80,20 +76,5 @@ contract HydrationEncodersTest is Test {
 
     function test_setCurrency() public pure {
         assertEq(HydrationMultiPayment.encodeSetCurrency(222), hex"cb00de000000");
-    }
-
-    function test_sellStableswap() public pure {
-        bytes memory encoded = HydrationRouter.encodeSellStableswap(143, 43, 222, 1_000_000_000, 990e18);
-        assertEq(
-            encoded,
-            abi.encodePacked(
-                hex"4300",
-                hex"2b000000",
-                hex"de000000",
-                hex"00ca9a3b000000000000000000000000",
-                hex"0000b854c18a02ab3500000000000000",
-                PRIME_HOLLAR_ROUTE
-            )
-        );
     }
 }

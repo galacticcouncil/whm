@@ -1,4 +1,4 @@
-# SCHEMA — Crosschain DCA on HOLLAR
+# SCHEMA — Crosschain DCA on PRIME
 
 Data formats for [spec.md](spec.md); how the contracts behave is in [contracts.md](contracts.md). **Built** marks
 what exists outside this work; the rest is the contracts in `contracts/src/xchain-dca`. The PRIME enters over a new
@@ -12,15 +12,13 @@ Ethereum leg of the PRIME NTT.
 | --- | --- | --- | --- |
 | USDC | Ethereum | 6 | `usdc` |
 | PRIME | Ethereum, Solana, Hydration (asset 43) | 6 | `prime` |
-| HOLLAR | Hydration (asset 222) | 18 | `hollar` |
 | WETH | Ethereum, Hydration (asset 20) | 18 | `wei` |
 
 Rates are fixed-point, scaled to one whole unit of the input asset:
 
 | Rate | Meaning |
 | --- | --- |
-| `minHollarPerPrime` | HOLLAR wei per 1 PRIME (1e6 units) |
-| `minWethPerHollar` | WETH wei per 1 HOLLAR (1e18 units) |
+| `minWethPerPrime` | WETH wei per 1 PRIME (1e6 units) |
 
 ---
 
@@ -31,12 +29,11 @@ ABI-encoded by the app, passed to the entry contract on Ethereum and to the DCA 
 ```solidity
 struct DcaParams {
     uint128 amount;             // PRIME the account starts with
-    uint128 minHollarPerPrime;  // floor for the PRIME → HOLLAR sale
-    uint128 minWethPerHollar;   // per-trade hard floor of the ICE DCA
-    uint128 feeReserve;         // HOLLAR held back from the budget for the forward fees
+    uint128 minWethPerPrime;    // fixed per-trade floor; the app sets it low (~20 % of the price at entry)
+    uint128 feeReserve;         // PRIME held back from the amount for the forward fees
     uint128 maxRelayFee;        // intents-v2 relay ceiling per order, wei
     uint32  periodBlocks;       // blocks between trades, ≥ ICE MinDcaPeriod (15)
-    uint32  slippagePpm;        // ICE DCA oracle slippage, ≤ 500_000
+    uint32  slippagePpm;        // per-trade slippage against the live oracle price, ≤ 500_000; default 30_000
     uint16  tranches;           // number of trades
     IIntentDispatcher.Quote terms; // intents-v2 terms (Built type); `owner` is ignored
 }
@@ -138,12 +135,11 @@ interface IDcaAccount {
     function resend(DcaParams calldata params) external;                                           // anyone
     function close(DcaParams calldata params, uint128 intentId) external;                          // anyone, after terms.deadline
 
-    event Started(address depositAddress, uint256 prime, uint256 hollar, uint256 budget, uint256 perTranche);
+    event Started(address depositAddress, uint256 prime, uint256 budget, uint256 perTranche);
     event Cancelled(uint128 intentId);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
     event Resent(uint256 weth, uint64 seq);
-    event Closed(uint256 weth, uint64 seq);
-    event SaleSkipped(uint32 assetIn, uint256 amount);
+    event Closed(uint256 prime, uint256 weth);
 }
 ```
 
@@ -155,16 +151,14 @@ must name a live intent: pass 0 once the DCA has completed.
 3 s a block) ends before `terms.deadline`. It then dispatches through `0x…0401` (**Built**), each call SCALE-encoded
 with the runtime's pallet and call indices:
 
-1. `Router.sell(43, 222, amount, amount × minHollarPerPrime / 1e6, [Stableswap(143): 43 → 222])`.
-2. With WETH as the fee asset only: `Router.sell(222, 20, feeReserve, feeReserve × minWethPerHollar / 1e18, [])`.
-3. `MultiTransactionPayment.set_currency(feeAsset)`. `feeAsset` is fixed by the factory: HOLLAR (222).
-4. `Intent.submit_intent(input)`, where `input` is:
+1. `MultiTransactionPayment.set_currency(43)`: fees in PRIME.
+2. `Intent.submit_intent(input)`, where `input` is:
 
    ```
    IntentInput {
-     data:        Dca { asset_in: 222, asset_out: 20,
+     data:        Dca { asset_in: 43, asset_out: 20,
                         amount_in: perTranche,
-                        amount_out: perTranche × minWethPerHollar / 1e18,
+                        amount_out: perTranche × minWethPerPrime / 1e6,
                         slippage: slippagePpm, budget: Some(budget), period: periodBlocks },
      deadline:    None,
      on_resolved: Some(Forward { contract: IntentDispatcher,
@@ -175,25 +169,22 @@ with the runtime's pallet and call indices:
 
    The forward data is at most 512 bytes.
 
-**Sizing.** `perTranche = (HOLLAR balance − feeReserve) / tranches`, `budget = perTranche × tranches`. The remainder
-stays with the fee reserve.
+**Sizing.** `perTranche = (amount − feeReserve) / tranches`, `budget = perTranche × tranches`. The remainder stays
+with the fee reserve, which must still hold PRIME's existential deposit (9,901 units) at the last trade.
 
 **Ownership.** ICE calls the forward as `evm_address(account) = account`. `IntentDispatcher.execute` checks
 `msg.sender == terms.owner` (**Built**).
 
 **Recovery without the user.**
 
-- **`resend()`** sends all WETH above the WETH-fee reserve (none with HOLLAR fees) through
+- **`resend()`** sends all the WETH through
   `IntentDispatcher.dispatch(weth, depositAddress, maxRelayFee, terms)` (**Built**) as the account. The dispatcher
   accepts it because the caller is `terms.owner`. The destination is the bound `0xN`.
 - **`close(intentId)`** works once `terms.deadline` has passed:
-  1. removes the intent through `0x…0401` when `intentId` is non-zero; the unspent HOLLAR returns to the account;
-  2. sells PRIME (≥ 0.01) and HOLLAR (≥ 0.01) for WETH at the parameters' floors; a sale that fails is skipped with
-     `SaleSkipped`, and 1,000,000 gas stays back for the bridge;
-  3. sends all the WETH, less the delivery price and trimmed to 1e10 wei, to `user` on Ethereum over the WETH NTT
-     (**Built**).
+  1. removes the intent through `0x…0401` when `intentId` is non-zero; the unspent PRIME returns to the account;
+  2. transfers all the PRIME and WETH, unsold, to `user` on Hydration.
 
-  The only recipient it can reach is the user's own Ethereum address.
+  The only recipient it can reach is the user's own address.
 
 **Unaffected by these:** an unresolved DCA trade needs no action, because ICE keeps it eligible every period.
 ETH left on NEAR is refunded by intents v2 after `terms.deadline`, to `terms.refundTo`.
@@ -210,4 +201,4 @@ ETH left on NEAR is refunded by intents v2 after `terms.deadline`, to `terms.ref
 | `AccountDeployed`, `Started` | factory, DCA account | the account exists; the DCA exists |
 | ICE `DcaTradeExecuted`, lazy-executor `Executed` | runtime (**Built**) | per-tranche progress; forward failures |
 | `OrderPublished`, `OrderSourced` | `IntentDispatcher` (**Built**) | the intents-v2 order per tranche |
-| `Resent`, `Cancelled`, `Closed`, `SaleSkipped` | DCA account | recovery and close-out |
+| `Resent`, `Cancelled`, `Closed` | DCA account | recovery and close-out |

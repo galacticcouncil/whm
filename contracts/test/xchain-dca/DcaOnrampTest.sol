@@ -65,15 +65,14 @@ abstract contract DcaOnrampBase is Test {
         (user, userKey) = makeAddrAndKey("user");
         ntt = new MockNttManager(prime);
         wethHub = _wethHub;
-        factory = new DcaAccountFactory(makeAddr("dispatcher"), makeAddr("wethNtt"), 222);
+        factory = new DcaAccountFactory(makeAddr("dispatcher"));
         onramp = new DcaOnramp(prime, address(ntt), wethHub, address(factory), factory.implementation());
     }
 
     function _params(uint128 amount) internal view returns (IDcaAccount.DcaParams memory p) {
         p.amount = amount;
-        p.minHollarPerPrime = 0.99e18;
-        p.minWethPerHollar = 5e14;
-        p.feeReserve = 2e18;
+        p.minWethPerPrime = 5e14;
+        p.feeReserve = 2e6;
         p.maxRelayFee = 1e14;
         p.periodBlocks = 7200;
         p.slippagePpm = 30_000;

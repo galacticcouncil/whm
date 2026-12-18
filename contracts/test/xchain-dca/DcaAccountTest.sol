@@ -12,13 +12,11 @@ import {IIntentDispatcher} from "../../src/intents-v2/interfaces/IIntentDispatch
 import {HydrationConsts} from "../../src/utils/hydration/HydrationConsts.sol";
 import {HydrationIntent} from "../../src/utils/hydration/HydrationIntent.sol";
 import {HydrationMultiPayment} from "../../src/utils/hydration/HydrationMultiPayment.sol";
-import {HydrationRouter} from "../../src/utils/hydration/HydrationRouter.sol";
 import {DcaAccount} from "../../src/xchain-dca/DcaAccount.sol";
 import {DcaAccountFactory} from "../../src/xchain-dca/DcaAccountFactory.sol";
 import {IDcaAccount} from "../../src/xchain-dca/interfaces/IDcaAccount.sol";
 
 import {MockERC20} from "../mocks/MockERC20.sol";
-import {MockNttManager} from "../mocks/MockNttManager.sol";
 import {MockNttManagerWithPayload} from "../mocks/MockNttManagerWithPayload.sol";
 import {MockCoreBridge} from "../intents/IntentEmitterTest.sol";
 import {MockFeed} from "../intents-v2/IntentDispatcherTest.sol";
@@ -29,11 +27,10 @@ contract MockAsset is MockERC20 {
     }
 }
 
-/// @dev Stands in for the dispatch precompile: decodes the four calls the account makes and moves
+/// @dev Stands in for the dispatch precompile: decodes the three calls the account makes and moves
 ///      the mock assets the way the runtime would, as the caller.
 contract MockDispatch {
     mapping(uint32 => address) public tokenOf;
-    mapping(uint32 => mapping(uint32 => uint256)) public rateOf; // out per 1e18 in
 
     uint128 public nextIntentId = 1;
     mapping(uint128 => address) public intentOwner;
@@ -44,25 +41,14 @@ contract MockDispatch {
     bytes public lastForwardData;
     HydrationIntent.Dca internal _lastDca;
 
-    /// @dev Per asset sold: 1 reverts the sale, 2 consumes all its gas as a failed dispatch does.
-    mapping(uint32 => uint8) public failSale;
-
     function setToken(uint32 id, address token) external {
         tokenOf[id] = token;
-    }
-
-    function setFailSale(uint32 assetIn, uint8 mode) external {
-        failSale[assetIn] = mode;
     }
 
     /// @dev The runtime deletes a DCA once its budget is spent.
     function complete(uint128 id) external {
         delete intentOwner[id];
         delete reserved[id];
-    }
-
-    function setRate(uint32 assetIn, uint32 assetOut, uint256 rate) external {
-        rateOf[assetIn][assetOut] = rate;
     }
 
     function spend(uint128 id, uint256 amount) external {
@@ -85,9 +71,7 @@ contract MockDispatch {
         _calls.push(input);
         uint8 pallet = uint8(input[0]);
         uint8 call = uint8(input[1]);
-        if (pallet == HydrationRouter.PALLET && call == HydrationRouter.SELL) {
-            _sell(input);
-        } else if (pallet == HydrationIntent.PALLET && call == HydrationIntent.SUBMIT_INTENT) {
+        if (pallet == HydrationIntent.PALLET && call == HydrationIntent.SUBMIT_INTENT) {
             _submit(input);
         } else if (pallet == HydrationIntent.PALLET && call == HydrationIntent.REMOVE_INTENT) {
             _remove(input);
@@ -95,37 +79,6 @@ contract MockDispatch {
             revert("unsupported call");
         }
         return "";
-    }
-
-    function _sell(bytes calldata input) internal {
-        uint32 assetIn = uint32(_le(input, 2, 4));
-        uint32 assetOut = uint32(_le(input, 6, 4));
-        uint256 amountIn = _le(input, 10, 16);
-        uint256 minOut = _le(input, 26, 16);
-        _checkRoute(input, assetIn, assetOut);
-        if (failSale[assetIn] == 1) revert("TradingLimitReached");
-        if (failSale[assetIn] == 2) {
-            assembly {
-                invalid()
-            }
-        }
-        uint256 out = amountIn * rateOf[assetIn][assetOut] / 1e18;
-        require(out >= minOut, "LimitViolation");
-        MockAsset(tokenOf[assetIn]).burn(msg.sender, amountIn);
-        MockAsset(tokenOf[assetOut]).mint(msg.sender, out);
-    }
-
-    /// @dev The stored route (empty), or one Stableswap(143) hop of the same pair; nothing after it.
-    function _checkRoute(bytes calldata input, uint32 assetIn, uint32 assetOut) internal pure {
-        uint8 hops = uint8(input[42]);
-        if (hops == 0) {
-            require(input.length == 43, "trailing bytes");
-            return;
-        }
-        require(hops == 1 << 2 && uint8(input[43]) == HydrationRouter.POOL_STABLESWAP, "unexpected route");
-        require(_le(input, 44, 4) == 143, "wrong pool");
-        require(_le(input, 48, 4) == assetIn && _le(input, 52, 4) == assetOut, "route pair");
-        require(input.length == 56, "trailing bytes");
     }
 
     function _submit(bytes calldata input) internal {
@@ -176,22 +129,16 @@ contract MockDispatch {
 contract DcaAccountTest is Test {
     string constant ZEC = "nep141:zec.omft.near";
     bytes32 constant FORWARDER = bytes32(uint256(uint160(0xF0F0)));
-    address constant HOLLAR = 0x531a654d1696ED52e7275A8cede955E82620f99a;
     uint32 constant PRIME_ID = 43;
-    uint32 constant HOLLAR_ID = 222;
     uint32 constant WETH_ID = 20;
 
-    // 1 PRIME = 1.002 HOLLAR; 1 HOLLAR = 0.000579 WETH.
-    uint256 constant PRIME_HOLLAR_RATE = 1.002e30;
-    uint256 constant HOLLAR_WETH_RATE = 5.79e14;
+    uint256 constant WETH_PER_PRIME = 5.8e14;
 
     MockAsset prime;
-    MockAsset hollar;
     MockAsset weth;
     MockDispatch runtime;
     MockCoreBridge coreBridge;
     MockNttManagerWithPayload settlementNtt;
-    MockNttManager wethNtt;
     IntentDispatcher dispatcher;
     DcaAccountFactory factory;
 
@@ -205,17 +152,12 @@ contract DcaAccountTest is Test {
 
         deployCodeTo("DcaAccountTest.sol:MockAsset", HydrationConsts.toErc20(PRIME_ID));
         deployCodeTo("DcaAccountTest.sol:MockAsset", HydrationConsts.toErc20(WETH_ID));
-        deployCodeTo("DcaAccountTest.sol:MockAsset", HOLLAR);
         deployCodeTo("DcaAccountTest.sol:MockDispatch", HydrationConsts.DISPATCH_PRECOMPILE);
         prime = MockAsset(HydrationConsts.toErc20(PRIME_ID));
         weth = MockAsset(HydrationConsts.toErc20(WETH_ID));
-        hollar = MockAsset(HOLLAR);
         runtime = MockDispatch(payable(HydrationConsts.DISPATCH_PRECOMPILE));
         runtime.setToken(PRIME_ID, address(prime));
-        runtime.setToken(HOLLAR_ID, address(hollar));
         runtime.setToken(WETH_ID, address(weth));
-        runtime.setRate(PRIME_ID, HOLLAR_ID, PRIME_HOLLAR_RATE);
-        runtime.setRate(HOLLAR_ID, WETH_ID, HOLLAR_WETH_RATE);
 
         coreBridge = new MockCoreBridge();
         settlementNtt = new MockNttManagerWithPayload(address(weth));
@@ -234,17 +176,15 @@ contract DcaAccountTest is Test {
         dispatcher.setMaxFeedAge(21_600);
         dispatcher.setMinOrderAmount(1e11);
 
-        wethNtt = new MockNttManager(address(weth));
-        factory = new DcaAccountFactory(address(dispatcher), address(wethNtt), HOLLAR_ID);
+        factory = new DcaAccountFactory(address(dispatcher));
     }
 
     // ─── Helpers ─────────────────────────────────────────────────
 
     function _params() internal view returns (IDcaAccount.DcaParams memory p) {
         p.amount = 10_000e6;
-        p.minHollarPerPrime = 0.99e18;
-        p.minWethPerHollar = 5e14;
-        p.feeReserve = 2e18;
+        p.minWethPerPrime = 5e14;
+        p.feeReserve = 2e6;
         p.maxRelayFee = 1e14;
         p.periodBlocks = 7200;
         p.slippagePpm = 30_000;
@@ -332,14 +272,14 @@ contract DcaAccountTest is Test {
         p.terms.deadline = 1_802_592_000;
         p.terms.refundTo = deposit;
         bytes32 paramsHash = keccak256(abi.encode(p));
-        assertEq(paramsHash, 0x16aa13ac28d01a173cd6f81945c8ba58cf233244ec540f03e5f5775ca9fb08b9);
+        assertEq(paramsHash, 0x51b7991bb8e26d4f445284fe62829f9529fc03462c874f82beadbbfcf5e69e39);
 
         bytes32 salt = factory.salt(0x3333333333333333333333333333333333333333, paramsHash);
         assertEq(
             Clones.predictDeterministicAddress(
                 0x5555555555555555555555555555555555555555, salt, 0x4444444444444444444444444444444444444444
             ),
-            0x4891DaEdb21E9f5EA33F75F9DA7F5872c5E54a4a
+            0x54CA1fd7Aab90317070cB09D4753c74d7E04cBD1
         );
     }
 
@@ -392,7 +332,7 @@ contract DcaAccountTest is Test {
 
         assertTrue(DcaAccount(account).started());
         assertEq(DcaAccount(account).depositAddress(), depositAddress);
-        assertEq(prime.balanceOf(account), 0);
+        assertEq(prime.balanceOf(account), p.feeReserve);
 
         vm.expectRevert(IDcaAccount.AlreadyStarted.selector);
         factory.deployAndStart(user, p, depositAddress, signature);
@@ -408,40 +348,29 @@ contract DcaAccountTest is Test {
         implementation.initialize(user, bytes32(0));
     }
 
-    function test_implementation_rejectsUnsupportedFeeAsset() public {
-        vm.expectRevert(abi.encodeWithSelector(IDcaAccount.UnsupportedFeeAsset.selector, PRIME_ID));
-        new DcaAccount(address(dispatcher), address(wethNtt), PRIME_ID);
-    }
-
     // ─── Start ───────────────────────────────────────────────────
 
-    function test_start_sellsPrimeAndSubmitsDca() public {
+    function test_start_submitsDcaFromPrime() public {
         (DcaAccount account, IDcaAccount.DcaParams memory p) = _funded();
-        uint256 hollarOut = uint256(p.amount) * PRIME_HOLLAR_RATE / 1e18;
-        uint256 perTranche = (hollarOut - p.feeReserve) / p.tranches;
+        uint256 perTranche = (p.amount - p.feeReserve) / p.tranches;
+        uint256 budget = perTranche * p.tranches;
 
         vm.expectEmit(address(account));
-        emit IDcaAccount.Started(depositAddress, p.amount, hollarOut, perTranche * p.tranches, perTranche);
+        emit IDcaAccount.Started(depositAddress, p.amount, budget, perTranche);
         _start(account, p);
 
-        assertEq(runtime.callCount(), 3);
-        assertEq(
-            runtime.callAt(0),
-            HydrationRouter.encodeSellStableswap(
-                143, PRIME_ID, HOLLAR_ID, p.amount, uint128(uint256(p.amount) * 0.99e12)
-            )
-        );
-        assertEq(runtime.callAt(1), HydrationMultiPayment.encodeSetCurrency(HOLLAR_ID));
-        assertEq(uint8(runtime.callAt(2)[0]), HydrationIntent.PALLET);
-        assertEq(uint8(runtime.callAt(2)[1]), HydrationIntent.SUBMIT_INTENT);
+        assertEq(runtime.callCount(), 2);
+        assertEq(runtime.callAt(0), HydrationMultiPayment.encodeSetCurrency(PRIME_ID));
+        assertEq(uint8(runtime.callAt(1)[0]), HydrationIntent.PALLET);
+        assertEq(uint8(runtime.callAt(1)[1]), HydrationIntent.SUBMIT_INTENT);
 
         HydrationIntent.Dca memory dca = runtime.lastDca();
-        assertEq(dca.assetIn, HOLLAR_ID);
+        assertEq(dca.assetIn, PRIME_ID);
         assertEq(dca.assetOut, WETH_ID);
-        assertEq(dca.amountIn, perTranche);
-        assertEq(dca.amountOut, perTranche * p.minWethPerHollar / 1e18);
+        assertEq(dca.amountIn, 999.8e6);
+        assertEq(dca.amountOut, 0.4999 ether);
         assertEq(dca.slippage, p.slippagePpm);
-        assertEq(dca.budget, perTranche * p.tranches);
+        assertEq(dca.budget, 9_998e6);
         assertEq(dca.period, p.periodBlocks);
 
         assertEq(runtime.lastForwardTo(), address(dispatcher));
@@ -452,10 +381,23 @@ contract DcaAccountTest is Test {
             )
         );
 
-        assertEq(prime.balanceOf(address(account)), 0);
-        assertEq(hollar.balanceOf(address(account)), hollarOut - perTranche * p.tranches);
+        assertEq(prime.balanceOf(address(account)), p.feeReserve);
+        assertEq(weth.balanceOf(address(account)), 0);
         assertTrue(account.started());
         assertEq(account.depositAddress(), depositAddress);
+    }
+
+    function test_start_keepsRemainderAndExtraPrimeWithTheReserve() public {
+        IDcaAccount.DcaParams memory p = _params();
+        p.tranches = 7;
+        DcaAccount account = _deploy(p);
+        prime.mint(address(account), p.amount + 5e6);
+        _start(account, p);
+
+        uint256 perTranche = (p.amount - p.feeReserve) / 7;
+        assertEq(runtime.lastDca().amountIn, perTranche);
+        assertEq(runtime.lastDca().budget, perTranche * 7);
+        assertEq(prime.balanceOf(address(account)), p.amount + 5e6 - perTranche * 7);
     }
 
     function test_start_digestIsEip712OnEthereum() public {
@@ -545,7 +487,7 @@ contract DcaAccountTest is Test {
 
     function test_start_rejectsOtherParams() public {
         (DcaAccount account, IDcaAccount.DcaParams memory p) = _funded();
-        p.minHollarPerPrime = 0;
+        p.minWethPerPrime = 0;
 
         vm.expectRevert(IDcaAccount.ParamsMismatch.selector);
         _start(account, p);
@@ -570,20 +512,6 @@ contract DcaAccountTest is Test {
         _start(account, p);
     }
 
-    function test_start_saleBelowFloorReverts() public {
-        IDcaAccount.DcaParams memory p = _params();
-        p.minHollarPerPrime = 1.01e18;
-        DcaAccount account = _deploy(p);
-        prime.mint(address(account), p.amount);
-
-        vm.expectRevert(
-            abi.encodeWithSelector(IDcaAccount.DispatchFailed.selector, HydrationRouter.PALLET, HydrationRouter.SELL)
-        );
-        _start(account, p);
-        assertFalse(account.started());
-        assertEq(prime.balanceOf(address(account)), p.amount);
-    }
-
     function test_start_rejectsForwardOverIceLimit() public {
         IDcaAccount.DcaParams memory p = _params();
         bytes memory recipient = new bytes(255);
@@ -604,14 +532,13 @@ contract DcaAccountTest is Test {
         _start(account, p);
     }
 
-    function test_start_rejectsReserveAboveProceeds() public {
+    function test_start_rejectsReserveAboveAmount() public {
         IDcaAccount.DcaParams memory p = _params();
-        p.feeReserve = 20_000e18;
+        p.feeReserve = p.amount;
         DcaAccount account = _deploy(p);
         prime.mint(address(account), p.amount);
 
-        uint256 hollarOut = uint256(p.amount) * PRIME_HOLLAR_RATE / 1e18;
-        vm.expectRevert(abi.encodeWithSelector(IDcaAccount.InsufficientHollar.selector, hollarOut, p.feeReserve));
+        vm.expectRevert(abi.encodeWithSelector(IDcaAccount.ReserveAboveAmount.selector, p.feeReserve, p.amount));
         _start(account, p);
     }
 
@@ -619,16 +546,16 @@ contract DcaAccountTest is Test {
 
     /// @dev One ICE trade and its forward: the trade's WETH lands on the account, the lazy executor
     ///      pushes it to the dispatcher and calls `execute` as the account.
-    function _tradeAndForward(DcaAccount account, uint256 hollarIn) internal returns (uint256 wethOut) {
-        wethOut = hollarIn * HOLLAR_WETH_RATE / 1e18;
-        runtime.spend(1, hollarIn);
+    function _tradeAndForward(DcaAccount account, uint256 primeIn) internal returns (uint256 wethOut) {
+        wethOut = primeIn * WETH_PER_PRIME / 1e6;
+        runtime.spend(1, primeIn);
         weth.mint(address(account), wethOut);
 
         weth.burn(address(account), wethOut);
         weth.mint(address(dispatcher), wethOut);
         bytes memory data = runtime.lastForwardData();
         vm.prank(address(account), address(account));
-        dispatcher.execute(address(account), 1, address(hollar), hollarIn, address(weth), wethOut, data);
+        dispatcher.execute(address(account), 1, address(prime), primeIn, address(weth), wethOut, data);
     }
 
     function test_forward_ordersToBoundDepositAddress() public {
@@ -669,13 +596,12 @@ contract DcaAccountTest is Test {
     function test_cancel_removesIntentAndClosesTerms() public {
         (DcaAccount account, IDcaAccount.DcaParams memory p) = _started();
         uint256 budget = runtime.lastDca().budget;
-        uint256 freeHollar = hollar.balanceOf(address(account));
 
         vm.prank(user);
         account.cancel(p, 1, 1 hours);
 
         assertEq(runtime.callAt(runtime.callCount() - 1), HydrationIntent.encodeRemoveIntent(1));
-        assertEq(hollar.balanceOf(address(account)), freeHollar + budget);
+        assertEq(prime.balanceOf(address(account)), p.feeReserve + budget);
         assertTrue(dispatcher.closed(dispatcher.computeAuthPath(_ownedTerms(p, address(account)))));
         assertTrue(account.cancelled());
 
@@ -733,49 +659,32 @@ contract DcaAccountTest is Test {
         account.close(p, 1);
     }
 
-    function test_close_sellsEverythingAndBridgesToUser() public {
+    function test_close_returnsPrimeAndWethUnsold() public {
         (DcaAccount account, IDcaAccount.DcaParams memory p) = _started();
-        prime.mint(address(account), 5e6);
-        weth.mint(address(account), 0.1 ether + 12_345);
-        wethNtt.setDeliveryPrice(1e12);
-        vm.deal(address(account), 1e12);
+        _tradeAndForward(account, runtime.lastDca().amountIn);
+        weth.mint(address(account), 0.1 ether);
         vm.warp(p.terms.deadline + 1);
 
-        uint256 hollarTotal = hollar.balanceOf(address(account)) + runtime.reserved(1) + 5e6 * PRIME_HOLLAR_RATE / 1e18;
-        uint256 wethTotal = 0.1 ether + 12_345 + hollarTotal * HOLLAR_WETH_RATE / 1e18;
-        uint256 expected = wethTotal - 1e12;
-        expected -= expected % 1e10;
-
         uint256 calls = runtime.callCount();
+        vm.expectEmit(address(account));
+        emit IDcaAccount.Closed(9_000.2e6, 0.1 ether);
         vm.prank(makeAddr("anyone"));
         account.close(p, 1);
 
-        assertEq(runtime.callCount(), calls + 3);
+        assertEq(runtime.callCount(), calls + 1);
         assertEq(runtime.callAt(calls), HydrationIntent.encodeRemoveIntent(1));
-        assertEq(
-            runtime.callAt(calls + 1),
-            HydrationRouter.encodeSellStableswap(143, PRIME_ID, HOLLAR_ID, 5e6, uint128(uint256(5e6) * 0.99e12))
-        );
-        assertEq(
-            runtime.callAt(calls + 2),
-            HydrationRouter.encodeSell(HOLLAR_ID, WETH_ID, hollarTotal, hollarTotal * p.minWethPerHollar / 1e18)
-        );
-
-        MockNttManager.TransferRecord memory t = wethNtt.getTransfer(0);
-        assertEq(t.amount, expected);
-        assertEq(t.recipientChain, 2);
-        assertEq(t.recipient, bytes32(uint256(uint160(user))));
-        assertEq(prime.balanceOf(address(account)), 0);
-        assertEq(hollar.balanceOf(address(account)), 0);
         assertEq(runtime.intentOwner(1), address(0));
+        assertEq(prime.balanceOf(user), 9_000.2e6);
+        assertEq(weth.balanceOf(user), 0.1 ether);
+        assertEq(prime.balanceOf(address(account)), 0);
+        assertEq(weth.balanceOf(address(account)), 0);
     }
 
     function test_close_neverStarted() public {
         (DcaAccount account, IDcaAccount.DcaParams memory p) = _funded();
         vm.warp(p.terms.deadline + 1);
         account.close(p, 0);
-        assertGt(wethNtt.getTransfer(0).amount, 0);
-        assertEq(prime.balanceOf(address(account)), 0);
+        assertEq(prime.balanceOf(user), p.amount);
     }
 
     function test_close_staleIntentIdReverts() public {
@@ -787,7 +696,7 @@ contract DcaAccountTest is Test {
         account.close(p, 1);
 
         account.close(p, 0);
-        assertGt(wethNtt.getTransfer(0).amount, 0);
+        assertEq(prime.balanceOf(user), p.feeReserve);
     }
 
     function test_close_withoutIntentIdLeavesTheDcaRunning() public {
@@ -798,88 +707,18 @@ contract DcaAccountTest is Test {
         account.close(p, 0);
         assertEq(runtime.intentOwner(1), address(account));
         assertEq(runtime.reserved(1), budget);
+        assertEq(prime.balanceOf(user), p.feeReserve);
 
-        uint256 dust = weth.balanceOf(address(account));
         account.close(p, 1);
         assertEq(runtime.intentOwner(1), address(0));
-        assertEq(wethNtt.getTransfer(1).amount, (dust + budget * HOLLAR_WETH_RATE / 1e18) / 1e10 * 1e10);
-    }
-
-    function test_close_skipsAFailedSaleAndBridgesTheWeth() public {
-        (DcaAccount account, IDcaAccount.DcaParams memory p) = _started();
-        uint256 hollarLeft = hollar.balanceOf(address(account));
-        weth.mint(address(account), 0.1 ether);
-        runtime.setFailSale(HOLLAR_ID, 2);
-        vm.warp(p.terms.deadline + 1);
-
-        vm.expectEmit(address(account));
-        emit IDcaAccount.SaleSkipped(HOLLAR_ID, hollarLeft);
-        account.close{gas: 1_500_000}(p, 0);
-
-        assertEq(wethNtt.getTransfer(0).amount, 0.1 ether);
-        assertEq(hollar.balanceOf(address(account)), hollarLeft);
-    }
-
-    function test_close_aFailedPrimeSaleStillSellsTheHollar() public {
-        (DcaAccount account, IDcaAccount.DcaParams memory p) = _started();
-        prime.mint(address(account), 5e6);
-        uint256 hollarLeft = hollar.balanceOf(address(account));
-        runtime.setFailSale(PRIME_ID, 1);
-        vm.warp(p.terms.deadline + 1);
-
-        vm.expectEmit(address(account));
-        emit IDcaAccount.SaleSkipped(PRIME_ID, 5e6);
-        account.close(p, 0);
-
-        assertEq(prime.balanceOf(address(account)), 5e6);
-        assertEq(hollar.balanceOf(address(account)), 0);
-        assertEq(wethNtt.getTransfer(0).amount, (hollarLeft * HOLLAR_WETH_RATE / 1e18) / 1e10 * 1e10);
-    }
-
-    function test_close_leavesDustUnsold() public {
-        IDcaAccount.DcaParams memory p = _params();
-        DcaAccount account = _deploy(p);
-        prime.mint(address(account), 1e4 - 1);
-        hollar.mint(address(account), 1e16 - 1);
-        weth.mint(address(account), 0.1 ether);
-        vm.warp(p.terms.deadline + 1);
-
-        account.close(p, 0);
-        assertEq(runtime.callCount(), 0);
-        assertEq(wethNtt.getTransfer(0).amount, 0.1 ether);
+        assertEq(prime.balanceOf(user), p.amount);
     }
 
     function test_close_nothingLeft() public {
         IDcaAccount.DcaParams memory p = _params();
         DcaAccount account = _deploy(p);
         vm.warp(p.terms.deadline + 1);
-        vm.expectRevert(abi.encodeWithSelector(IDcaAccount.NothingToClose.selector, 0, 0));
+        vm.expectRevert(IDcaAccount.NothingToClose.selector);
         account.close(p, 0);
-    }
-
-    // ─── Fees in WETH ────────────────────────────────────────────
-
-    function test_wethFeeAsset_buysReserveAndKeepsItFromResend() public {
-        factory = new DcaAccountFactory(address(dispatcher), address(wethNtt), WETH_ID);
-        (DcaAccount account, IDcaAccount.DcaParams memory p) = _started();
-
-        uint256 reserve = uint256(p.feeReserve) * HOLLAR_WETH_RATE / 1e18;
-        assertEq(runtime.callCount(), 4);
-        assertEq(
-            runtime.callAt(1),
-            HydrationRouter.encodeSell(
-                HOLLAR_ID, WETH_ID, p.feeReserve, uint256(p.feeReserve) * p.minWethPerHollar / 1e18
-            )
-        );
-        assertEq(runtime.callAt(2), HydrationMultiPayment.encodeSetCurrency(WETH_ID));
-        assertEq(account.wethReserve(), reserve);
-        assertEq(weth.balanceOf(address(account)), reserve);
-
-        vm.expectRevert(IDcaAccount.NothingToResend.selector);
-        account.resend(p);
-
-        weth.mint(address(account), 0.5 ether);
-        account.resend(p);
-        assertEq(weth.balanceOf(address(account)), reserve);
     }
 }

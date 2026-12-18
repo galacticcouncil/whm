@@ -11,8 +11,8 @@ contract DcaAccountFactory {
 
     event AccountDeployed(address indexed account, address indexed user, IDcaAccount.DcaParams params);
 
-    constructor(address dispatcher, address wethNtt, uint32 feeAsset) {
-        implementation = address(new DcaAccount(dispatcher, wethNtt, feeAsset));
+    constructor(address dispatcher) {
+        implementation = address(new DcaAccount(dispatcher));
     }
 
     // ─── Core ────────────────────────────────────────────────────

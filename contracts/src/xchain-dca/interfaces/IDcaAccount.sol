@@ -7,9 +7,9 @@ interface IDcaAccount {
     // ─── Types ───────────────────────────────────────────────────
 
     /// @param amount PRIME the account starts with, 6 decimals
-    /// @param minHollarPerPrime HOLLAR wei per 1e6 PRIME: the floor for the sale into HOLLAR
-    /// @param minWethPerHollar WETH wei per 1e18 HOLLAR: each trade's hard floor
-    /// @param feeReserve HOLLAR held back from the budget for the forward fees
+    /// @param minWethPerPrime WETH wei per 1e6 PRIME: each trade's hard floor
+    /// @param feeReserve PRIME held back from `amount` for the forward fees. Must still cover PRIME's
+    ///        existential deposit at the last trade, or that trade's forward fails.
     /// @param maxRelayFee intents v2 relay ceiling per order, wei
     /// @param periodBlocks Blocks between trades
     /// @param slippagePpm ICE oracle slippage per trade
@@ -17,8 +17,7 @@ interface IDcaAccount {
     /// @param terms intents v2 terms; `owner` is ignored, the account owns them
     struct DcaParams {
         uint128 amount;
-        uint128 minHollarPerPrime;
-        uint128 minWethPerHollar;
+        uint128 minWethPerPrime;
         uint128 feeReserve;
         uint128 maxRelayFee;
         uint32 periodBlocks;
@@ -29,16 +28,14 @@ interface IDcaAccount {
 
     // ─── Events ──────────────────────────────────────────────────
 
-    event Started(address depositAddress, uint256 prime, uint256 hollar, uint256 budget, uint256 perTranche);
+    event Started(address depositAddress, uint256 prime, uint256 budget, uint256 perTranche);
     event Cancelled(uint128 intentId);
     event Withdrawn(address indexed token, address indexed to, uint256 amount);
     event Resent(uint256 weth, uint64 seq);
-    event Closed(uint256 weth, uint64 seq);
-    event SaleSkipped(uint32 assetIn, uint256 amount);
+    event Closed(uint256 prime, uint256 weth);
 
     // ─── Errors ──────────────────────────────────────────────────
 
-    error UnsupportedFeeAsset(uint32 asset);
     error NotFactory();
     error NotUser();
     error ParamsMismatch();
@@ -49,19 +46,19 @@ interface IDcaAccount {
     error InvalidSignature();
     error PrimeNotArrived(uint256 balance, uint256 amount);
     error ScheduleExceedsDeadline(uint256 end, uint64 deadline);
-    error InsufficientHollar(uint256 hollar, uint256 feeReserve);
+    error ReserveAboveAmount(uint256 feeReserve, uint256 amount);
     error ForwardTooLong(uint256 length);
     error DispatchFailed(uint8 pallet, uint8 call);
     error NothingToResend();
     error NotExpired(uint64 deadline);
-    error NothingToClose(uint256 weth, uint256 cost);
+    error NothingToClose();
 
     // ─── Lifecycle ───────────────────────────────────────────────
 
     function initialize(address user, bytes32 paramsHash) external;
 
-    /// @notice Sell `params.amount` PRIME for HOLLAR in pool 143 and submit the DCA. Anyone may call
-    ///         it with the user's signature over `startDigest(depositAddress)`.
+    /// @notice Submits the DCA, PRIME into WETH: each trade sells one slice, the first one at once.
+    ///         Anyone may call it with the user's signature over `startDigest(depositAddress)`.
     function start(DcaParams calldata params, address depositAddress, bytes calldata signature) external;
 
     /// @notice User only. Removes the DCA intent when `intentId` is non-zero and, once started,
@@ -72,13 +69,13 @@ interface IDcaAccount {
     /// @notice User only. Sends the account's whole balance of `token` to `to`.
     function withdraw(address token, address to) external;
 
-    /// @notice Anyone, any time. Sends all WETH above `wethReserve`, whoever sent it, as one order to
-    ///         the bound deposit address, priced when it is called.
+    /// @notice Anyone, any time. Sends all the WETH, whoever sent it, as one order to the bound deposit
+    ///         address, priced when it is called.
     function resend(DcaParams calldata params) external;
 
     /// @notice Anyone, after `terms.deadline`. Removes the intent when `intentId` is non-zero (a live
-    ///         intent; 0 once the DCA has completed), sells what is left for WETH, skipping a sale that
-    ///         fails, and bridges all the WETH to the user on Ethereum.
+    ///         intent; 0 once the DCA has completed) and sends the PRIME and WETH left, unsold, to the
+    ///         user's own address on Hydration.
     function close(DcaParams calldata params, uint128 intentId) external;
 
     // ─── Views ───────────────────────────────────────────────────
