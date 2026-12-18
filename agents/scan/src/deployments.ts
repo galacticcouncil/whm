@@ -229,12 +229,18 @@ export const INTENT_V2 = {
 } as const;
 
 /**
- * Basejump: the emitter on Ethereum (deployments/prod/basejump-ethereum.json), paid out of the
- * landing pool on Hydration. Several independent landings merge into one view, so both are lists.
+ * Basejump, by source chain (deployments/prod/basejump-*.json): each corridor's emitter, and the
+ * landing pool on Hydration that pays it out.
  */
 export const BASEJUMP = {
-  emitter: ["0xa72e2bf29c840eb93adbb9ee1aa41580f01c9944"],
-  landing: ["0x70e9b12c3b19cb5f0e59984a5866278ab69df976"],
+  ethereum: {
+    emitter: "0xa72e2bf29c840eb93adbb9ee1aa41580f01c9944",
+    landing: "0x70e9b12c3b19cb5f0e59984a5866278ab69df976",
+  },
+  base: {
+    emitter: "0x0a2392f67805caa9a722f0def43bb8e1729ae7ca",
+    landing: "0xd20662cab2d17bf821e48568e619ba36802921ca",
+  },
 } as const;
 
 /**

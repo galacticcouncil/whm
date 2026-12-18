@@ -1,4 +1,4 @@
-import { pad, type Address } from "viem";
+import { concat, keccak256, pad, toHex, type Address, type Hash } from "viem";
 
 /**
  * NTT transceiver payload parsing. Shared by every app that reads an NTT settlement, whichever
@@ -31,12 +31,15 @@ import { pad, type Address } from "viem";
 export const NTT_TRANSFER_PREFIX = "9945ff10";
 
 const RECIPIENT_MANAGER_OFFSET = 36;
+const MANAGER_PAYLOAD_LENGTH_OFFSET = 68;
+const MANAGER_PAYLOAD_OFFSET = 70;
 const SEQUENCE_OFFSET = 70 + 24;
 const SENDER_OFFSET = 102;
 const TRANSFER_LENGTH_OFFSET = 134;
 const DECIMALS_OFFSET = 140;
 const AMOUNT_OFFSET = 141;
 const TO_OFFSET = 181;
+const TO_CHAIN_OFFSET = 213;
 const PAYLOAD_LENGTH_OFFSET = 215;
 
 /** A transfer's length without a payload: prefix, decimals, amount, sourceToken, to, toChain. */
@@ -138,4 +141,39 @@ export function transferPayload(payload: Buffer): Buffer {
   if (payload.readUInt16BE(TRANSFER_LENGTH_OFFSET) <= BARE_TRANSFER_LENGTH) return Buffer.alloc(0);
   const start = PAYLOAD_LENGTH_OFFSET + 2;
   return payload.subarray(start, start + payload.readUInt16BE(PAYLOAD_LENGTH_OFFSET));
+}
+
+/**
+ * The Wormhole chain the transfer is addressed to.
+ *
+ * @param payload Raw transceiver payload bytes.
+ */
+export function transferToChain(payload: Buffer): number {
+  return payload.readUInt16BE(TO_CHAIN_OFFSET);
+}
+
+/**
+ * The digest the destination manager marks executed: keccak256(uint16 source chain ‖ manager
+ * payload), as `TransceiverStructs.nttManagerMessageDigest` computes it.
+ *
+ * @param sourceChain Wormhole chain the transfer left from.
+ * @param payload Raw transceiver payload bytes.
+ */
+export function managerDigest(sourceChain: number, payload: Buffer): Hash {
+  const length = payload.readUInt16BE(MANAGER_PAYLOAD_LENGTH_OFFSET);
+  const message = payload.subarray(MANAGER_PAYLOAD_OFFSET, MANAGER_PAYLOAD_OFFSET + length);
+  return keccak256(concat([toHex(sourceChain, { size: 2 }), toHex(message)]));
+}
+
+/** Each guardian signature: index (1) · r (32) · s (32) · v (1). */
+const SIGNATURE_LENGTH = 66;
+
+/**
+ * The hash a Wormhole transceiver marks consumed: `vm.hash`, keccak256 twice over the VAA body.
+ *
+ * @param vaaBytes The guardian-signed VAA.
+ */
+export function vaaHash(vaaBytes: Buffer): Hash {
+  const body = vaaBytes.subarray(6 + vaaBytes.readUInt8(5) * SIGNATURE_LENGTH);
+  return keccak256(keccak256(toHex(body)));
 }

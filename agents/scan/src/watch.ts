@@ -68,6 +68,8 @@ const FROM = {
     ntt: FROM_CHAIN.hydration,
     intents: FROM_CHAIN.hydration,
     basejump: FROM_CHAIN.hydration,
+    /** The Base corridor's BasejumpLanding deploy. */
+    basejumpBase: 18_201_808n,
     oracles: FROM_CHAIN_ORA.hydration,
     /** ZecUtxoEmitter's deploy. */
     utxoZec: 15_901_846n,
@@ -86,7 +88,11 @@ const FROM = {
     /** IntentForwarder's deploy. */
     intentsV2: 26_434_322n,
   },
-  base: { ntt: FROM_CHAIN.base },
+  base: {
+    ntt: FROM_CHAIN.base,
+    /** BasejumpEmitter's deploy. */
+    basejump: 71_152_686n,
+  },
   robinhood: { ntt: FROM_CHAIN.robinhood, oracles: FROM_CHAIN_ORA.robinhood },
   hyperevm: { ntt: FROM_CHAIN.hyperevm },
   solana: { ntt: FROM_CHAIN.solana, oracles: FROM_CHAIN_ORA.solana },
@@ -239,21 +245,35 @@ const INTENTS_V2: Watch[] = [
   ...intentV2("near", "intent-router", INTENT_V2.router, FROM.near.intentsV2),
 ];
 
-/** Basejump: the Ethereum source, paid out of the Hydration landing pool. */
+/** Basejump: the Ethereum and Base sources, each paid out of its Hydration landing pool. */
 const BASEJUMPS: Watch[] = [
   {
     // BridgeInitiated names no sender, and who bridged is the first thing anyone asks.
     chain: "ethereum",
     role: "basejump-source",
     from: FROM.ethereum.basejump,
-    at: [...BASEJUMP.emitter],
+    at: [BASEJUMP.ethereum.emitter],
+    sender: true,
+  },
+  {
+    chain: "base",
+    role: "basejump-source",
+    from: FROM.base.basejump,
+    at: [BASEJUMP.base.emitter],
     sender: true,
   },
   {
     chain: "hydration",
     role: "basejump-landing",
     from: FROM.hydration.basejump,
-    at: [...BASEJUMP.landing],
+    at: [BASEJUMP.ethereum.landing],
+  },
+  {
+    chain: "hydration",
+    role: "basejump-landing",
+    id: "basejump-landing-base",
+    from: FROM.hydration.basejumpBase,
+    at: [BASEJUMP.base.landing],
   },
 ];
 

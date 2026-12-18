@@ -88,9 +88,10 @@ for (const [token, legs] of Object.entries(NTT)) {
 export const nttSymbol = (manager: string | null) =>
   (manager && BY_MANAGER.get(manager.toLowerCase())) ?? null;
 
-/** Basejump's source assets on Ethereum. */
+/** Basejump's source assets: USDC on Ethereum, EURC on Base. */
 export const BASEJUMP_ASSETS: Record<string, Token> = {
   "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": { symbol: "USDC", decimals: 6 },
+  "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42": { symbol: "EURC", decimals: 6 },
 };
 
 for (const [asset, t] of Object.entries(BASEJUMP_ASSETS)) addKey(t.symbol, asset);

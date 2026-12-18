@@ -9,6 +9,7 @@ interface IBasejumpLanding {
     event PendingTransferFulfilled(uint256 indexed id, address indexed sourceAsset, address destAsset, bytes32 recipient, uint256 amount);
     event Withdrawn(address indexed asset, uint256 amount, address indexed to);
     event DestAssetUpdated(address indexed sourceAsset, address indexed destAsset);
+    event MinPayoutUpdated(address indexed destAsset, uint256 min);
 
     // ─── Errors ──────────────────────────────────────────────────
 
@@ -18,6 +19,7 @@ interface IBasejumpLanding {
     error NoPendingTransfers();
     error InsufficientBalance();
     error AssetNotConfigured(address sourceAsset);
+    error PayoutBelowMinimum(uint256 amount, uint256 min);
 
     // ─── Core ────────────────────────────────────────────────────
 
@@ -32,11 +34,13 @@ interface IBasejumpLanding {
     function pendingHead() external view returns (uint256);
     function pendingTail() external view returns (uint256);
     function pendingTransfers(uint256 id) external view returns (address sourceAsset, uint256 amount, bytes32 recipient);
+    function minPayout(address destAsset) external view returns (uint256);
 
     // ─── Admin ───────────────────────────────────────────────────
 
     function setOwner(address newOwner) external;
     function setAuthorizedBridge(address bridge, bool enabled) external;
     function setDestAsset(address sourceAsset, address destAsset) external;
+    function setMinPayout(address destAsset, uint256 min) external;
     function withdraw(address asset, uint256 amount, address to) external;
 }

@@ -14,6 +14,7 @@ const step: MigrationStep = {
       ...ctx.wallet.ethereum,
       wormholeId: Number(required("WORMHOLE_ID_ETHEREUM")),
       wormholeCore: required("WORMHOLE_CORE_ETHEREUM") as `0x${string}`,
+      consistencyLevel: 200,
     });
   },
 };

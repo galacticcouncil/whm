@@ -1,0 +1,177 @@
+{
+  "migration": "basejump-base",
+  "environment": "prod",
+  "startedAt": "2026-12-16T11:34:52.192Z",
+  "completedAt": "2026-12-16T11:35:50.522Z",
+  "steps": [
+    {
+      "name": "001-deploy-landing",
+      "status": "completed",
+      "output": {
+        "implAddress": "0x606264c100bb27db0f82871f8212ada43c5c2f92",
+        "proxyAddress": "0xd20662cab2d17bf821e48568e619ba36802921ca",
+        "ownerAddress": "0x71FeB8b2849101a6E62e3369eaAfDc6154CD0Bc0"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:34:52.193Z",
+      "completedAt": "2026-12-16T11:35:00.874Z"
+    },
+    {
+      "name": "002-set-eurc@landing",
+      "status": "completed",
+      "output": {
+        "txHash": "0xff50bb4baa833bc54029ab9abf1a323dda8f945e504da5c5db88dc030b606e84",
+        "sourceAsset": "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42",
+        "destAsset": "0x000000000000000000000000000000010000002C"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:00.876Z",
+      "completedAt": "2026-12-16T11:35:05.138Z"
+    },
+    {
+      "name": "003-set-min-payout@landing",
+      "status": "completed",
+      "output": {
+        "txHash": "0x17c5b2d26d8fb65d48ccaa454f9472e12a69ede5972b23add3935bfb0f0b55e5",
+        "destAsset": "0x000000000000000000000000000000010000002C",
+        "min": "20000"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:05.140Z",
+      "completedAt": "2026-12-16T11:35:09.468Z"
+    },
+    {
+      "name": "004-deploy-emitter",
+      "status": "completed",
+      "output": {
+        "implAddress": "0x97cd0d08c376005d09afcc47fa9ce0c384fba406",
+        "proxyAddress": "0x0a2392f67805caa9a722f0def43bb8e1729ae7ca",
+        "ownerAddress": "0x6d116C3E43Bc1bFd4EEBe5c7BF043a342Ea6bBB2",
+        "wormholeId": "30",
+        "consistencyLevel": "201"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:09.470Z",
+      "completedAt": "2026-12-16T11:35:11.847Z"
+    },
+    {
+      "name": "005-set-landing@emitter",
+      "status": "completed",
+      "output": {
+        "txHash": "0xbecbe650b093aa0696e2c96071703ef3a16c3531907aa016c9c6ba7696a08789",
+        "landing": "0x000000000000000000000000d20662cab2d17bf821e48568e619ba36802921ca"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:11.848Z",
+      "completedAt": "2026-12-16T11:35:12.881Z"
+    },
+    {
+      "name": "006-set-eurc-ntt-manager@emitter",
+      "status": "completed",
+      "output": {
+        "txHash": "0x2b765d3f65c8a0bc27eb82ec6acfd8b46c4cee62caa7a4e681d147df71e54550",
+        "asset": "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42",
+        "manager": "0xD1dc3517732c98502b5c1ba2389AcA9E9016d89a"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:12.884Z",
+      "completedAt": "2026-12-16T11:35:13.914Z"
+    },
+    {
+      "name": "007-set-eurc-fee@emitter",
+      "status": "completed",
+      "output": {
+        "txHash": "0xd63abc9f8a5d3a8670cf48b61b0000f46001478c923b6bfcc43cc8004f73c9f0",
+        "asset": "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42",
+        "fee": "100000"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:13.916Z",
+      "completedAt": "2026-12-16T11:35:14.986Z"
+    },
+    {
+      "name": "008-deploy-receiver",
+      "status": "completed",
+      "output": {
+        "implAddress": "0xc1355a1f53eae8784208cb133792e5066b9d347e",
+        "proxyAddress": "0x16eec464f0d6e1ca2f507bb583e20bec69153b58",
+        "ownerAddress": "0x71FeB8b2849101a6E62e3369eaAfDc6154CD0Bc0",
+        "wormholeId": "73"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:14.987Z",
+      "completedAt": "2026-12-16T11:35:23.749Z"
+    },
+    {
+      "name": "009-set-emitter@receiver",
+      "status": "completed",
+      "output": {
+        "txHash": "0xc900b97349c36be31e3b0403d2ddccd5f6853f2849ff49bec27fda6a89ddefd7",
+        "emitterChain": "30",
+        "emitter": "0x0000000000000000000000000a2392f67805caa9a722f0def43bb8e1729ae7ca"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:23.751Z",
+      "completedAt": "2026-12-16T11:35:28.156Z"
+    },
+    {
+      "name": "010-set-landing@receiver",
+      "status": "completed",
+      "output": {
+        "txHash": "0x1e2541b72ae1f097c97cc9fafe35011ad922051723375f92e8bc9587aab174c4",
+        "landing": "0x000000000000000000000000d20662cab2d17bf821e48568e619ba36802921ca"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:28.160Z",
+      "completedAt": "2026-12-16T11:35:32.407Z"
+    },
+    {
+      "name": "011-authorize-receiver@landing",
+      "status": "completed",
+      "output": {
+        "txHash": "0xfcd598fb86ad1ceb82726ecdc33b0bc55137ea4b99a7b35691f77651b4c5d4e8",
+        "bridgeAddress": "0x16eec464f0d6e1ca2f507bb583e20bec69153b58",
+        "enabled": "true"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:32.410Z",
+      "completedAt": "2026-12-16T11:35:36.705Z"
+    },
+    {
+      "name": "012-transfer-ownership@landing",
+      "status": "completed",
+      "output": {
+        "txHash": "0x411eea80c0d41644fcd73556f0f1044999f88977693f453e42dbd9a87ced2a06",
+        "contract": "0xd20662cab2d17bf821e48568e619ba36802921ca",
+        "newOwner": "0xaa7e0000000000000000000000000000000aa7e1"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:36.706Z",
+      "completedAt": "2026-12-16T11:35:45.126Z"
+    },
+    {
+      "name": "013-transfer-ownership@receiver",
+      "status": "completed",
+      "output": {
+        "txHash": "0x25d08b6e5a79b88d29539cb67e9fe240bf2aaec381486eda17ad8daca2f430a3",
+        "contract": "0x16eec464f0d6e1ca2f507bb583e20bec69153b58",
+        "newOwner": "0xaa7e0000000000000000000000000000000aa7e1"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:45.127Z",
+      "completedAt": "2026-12-16T11:35:49.426Z"
+    },
+    {
+      "name": "014-transfer-ownership@emitter",
+      "status": "completed",
+      "output": {
+        "txHash": "0x35acc5f7072b48899e50ccbe61bee5b89d9ff4490bba0e8184d11c33b424d0f9",
+        "contract": "0x0a2392f67805caa9a722f0def43bb8e1729ae7ca",
+        "newOwner": "0xD557AeAf1e0cB3D226BfF3B7a10C2cdA9dA081E7"
+      },
+      "error": null,
+      "startedAt": "2026-12-16T11:35:49.427Z",
+      "completedAt": "2026-12-16T11:35:50.521Z"
+    }
+  ]
+}

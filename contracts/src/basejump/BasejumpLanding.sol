@@ -39,6 +39,9 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
     uint256 public pendingTail;
     mapping(uint256 => PendingTransfer) public pendingTransfers;
 
+    /// @notice Smallest payout per destination asset, at least its existential deposit; 0 = none
+    mapping(address => uint256) public minPayout;
+
     // ─── Modifiers ───────────────────────────────────────────────
 
     modifier onlyOwner() {
@@ -83,6 +86,8 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
     {
         address destAsset = destAssetFor[sourceAsset];
         if (destAsset == address(0)) revert AssetNotConfigured(sourceAsset);
+        uint256 min = minPayout[destAsset];
+        if (amount < min) revert PayoutBelowMinimum(amount, min);
 
         if (IERC20(destAsset).balanceOf(address(this)) >= amount) {
             _executeTransfer(destAsset, amount, recipient);
@@ -153,6 +158,11 @@ contract BasejumpLanding is Initializable, UUPSUpgradeable, IBasejumpLanding {
     function setDestAsset(address sourceAsset, address destAsset) external onlyOwner {
         destAssetFor[sourceAsset] = destAsset;
         emit DestAssetUpdated(sourceAsset, destAsset);
+    }
+
+    function setMinPayout(address destAsset, uint256 min) external onlyOwner {
+        minPayout[destAsset] = min;
+        emit MinPayoutUpdated(destAsset, min);
     }
 
     /// @notice Emergency withdrawal of ERC20 tokens

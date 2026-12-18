@@ -26,7 +26,7 @@ A: Ethereum (source)            Relay (off-chain)          B: Hydration (dest)
 │ 2. wormhole              │   │                  │       │                          │
 │    .publishMessage(      │──→│ 3. pick up       │       │                          │
 │      TransferPayload,    │   │    instant VAA   │       │                          │
-│      consistency = 200)  │   │    (~2 s)        │       │                          │
+│      CONSISTENCY_LEVEL)  │   │    (~2 s)        │       │                          │
 │    amount = NET          │   │                  │       │                          │
 │                          │   │ 4. submit to     │       │                          │
 └──────────────────────────┘   │    Hydration     │──────→│ 5. completeTransfer(vaa) │
@@ -45,6 +45,7 @@ A: Ethereum (source)            Relay (off-chain)          B: Hydration (dest)
                                                           │ 6. transfer(sourceAsset, │
                                                           │      NET, recipient)     │
                                                           │    destAssetFor[...]     │
+                                                          │    NET ≥ minPayout[...]  │
                                                           │                          │
                                                           │ 7. balance sufficient?   │
                                                           │    yes → 0x0401 dispatch │
@@ -71,10 +72,10 @@ rail by its `basejump` app — see [spec.md](spec.md#relaying).
    completeTransfer(vaa)
         │
         ├─ parseAndVerifyVM ────────── fail ──► revert, VAA unconsumed
-        ├─ processedVaas[hash]? ────── seen ──► revert
-        ├─ authorizedEmitters[chain] ─ no ────► revert
+        ├─ processedVaas[key]? ─────── seen ──► revert     key = (sequence, transfer)
+        ├─ bound (chain, emitter)? ─── no ────► revert
         │
-        ├─ processedVaas[hash] = true
+        ├─ processedVaas[key] = true
         │
         └─ landing.transfer(...)
                  │
@@ -83,8 +84,8 @@ rail by its `basejump` app — see [spec.md](spec.md#relaying).
                  ├─ pool short ───────► queued, VAA CONSUMED
                  │                       (drain with fulfillPending)
                  │
-                 └─ reverts ──────────► whole tx unwinds,
-                                        processedVaas[hash] back to false,
+                 └─ reverts ──────────► whole tx unwinds,     (incl. NET < minPayout)
+                                        processedVaas[key] back to false,
                                         relay retries
 ```
 
@@ -124,7 +125,8 @@ Ethereum                               Hydration
 │                  │                   │                  │
 │ landing ─────────┼── must equal ─────┼─► landing        │
 │ nttManagerFor[]  │   (invariant 1,   │                  │
-│ assetFee[]       │    unchecked!)    │                  │
+│ assetFee[]       │    unchecked!)    │ sourceChain      │
+│                  │                   │ (bound once)     │
 └──────────────────┘                   └────────┬─────────┘
                                                 │ authorized
                                                 ▼
@@ -134,6 +136,7 @@ Ethereum                               Hydration
                                        │                  │
                                        │ authorizedBridge │
                                        │ destAssetFor[]   │
+                                       │ minPayout[]      │
                                        │ pending FIFO     │
                                        └──────────────────┘
 ```

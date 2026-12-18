@@ -15,10 +15,10 @@ Hydration.
 | --------- | ----------------- | ------------------------------------------------------ |
 | Base      | `BasejumpEmitter` | emits `BridgeInitiated`                                |
 | Hydration | `BasejumpReceiver` | emits `TransferProcessed`                              |
-| Hydration | `BasejumpLanding` | `0x70e9b12c3b19cb5f0e59984a5866278ab69df976` — delivery |
+| Hydration | `BasejumpLanding` | one per corridor — delivery                            |
 
-More source chains will be added with the same interfaces and event signatures. The receiver and the
-landing are shared across corridors — one Hydration deployment serves every source.
+More source chains will be added with the same interfaces and event signatures. Each corridor has a
+receiver and a landing of its own, so index every landing; a queue id is unique per landing.
 
 ## Events to index
 

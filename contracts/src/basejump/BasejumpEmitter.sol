@@ -17,7 +17,7 @@ import {INttManager} from "../ntt/interfaces/INttManager.sol";
 /// @notice Funds move on two rails between exactly two chains:
 ///
 ///           SETTLEMENT  nttManagerFor[asset].transfer(gross, 73, landing)
-///           FAST PATH   wormhole.publishMessage(net, consistency 200)
+///           FAST PATH   wormhole.publishMessage(net, CONSISTENCY_LEVEL)
 ///
 ///         The settlement replenishes the pool the fast path pays out of; the difference between
 ///         the two legs is `assetFee`, which accrues in the landing.
@@ -32,8 +32,12 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     using SafeERC20 for IERC20;
 
     uint16 public constant DEST_CHAIN_ID = HydrationConsts.WORMHOLE_CHAIN_ID;
-    
+
     uint8 public constant CONSISTENCY_INSTANT = 200;
+    uint8 public constant CONSISTENCY_SAFE = 201;
+
+    /// @notice Level every fast-path message is published at; fixed per implementation.
+    uint8 public immutable CONSISTENCY_LEVEL;
 
     IWormhole public wormhole;
     address public owner;
@@ -49,6 +53,7 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
     mapping(address => address) public nttManagerFor;
 
     error NotOwner();
+    error UnsupportedConsistencyLevel(uint8 level);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -57,7 +62,13 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
 
     // ─── Init ────────────────────────────────────────────────────
 
-    constructor() {
+    /// @param consistencyLevel_ CONSISTENCY_INSTANT or CONSISTENCY_SAFE; other levels change what the
+    ///        guardians wait for.
+    constructor(uint8 consistencyLevel_) {
+        if (consistencyLevel_ != CONSISTENCY_INSTANT && consistencyLevel_ != CONSISTENCY_SAFE) {
+            revert UnsupportedConsistencyLevel(consistencyLevel_);
+        }
+        CONSISTENCY_LEVEL = consistencyLevel_;
         _disableInitializers();
     }
 
@@ -136,7 +147,7 @@ contract BasejumpEmitter is Initializable, UUPSUpgradeable, IBasejumpEmitter, IB
         );
 
         messageSequence =
-            wormhole.publishMessage{value: wormhole.messageFee()}(emitterNonce, payload, CONSISTENCY_INSTANT);
+            wormhole.publishMessage{value: wormhole.messageFee()}(emitterNonce, payload, CONSISTENCY_LEVEL);
         emitterNonce++;
 
         emit BridgeInitiated(

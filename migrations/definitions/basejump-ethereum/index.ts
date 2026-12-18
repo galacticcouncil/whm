@@ -6,8 +6,8 @@ import type { MigrationConfig } from "./types";
  * Basejump, Ethereum -> Hydration direct corridor. Both ends in one migration.
  *
  * Two contracts, one per role: BasejumpEmitter on Ethereum, BasejumpReceiver on Hydration.
- * Mirrors basejump-base step for step; only constants differ — chain (Ethereum, wormhole id 2)
- * and token (USDC 6dp, hub-side so the manager is LOCKING).
+ * Same shape as basejump-base, minus its landing steps (this corridor uses the existing pool);
+ * constants differ — chain (Ethereum, wormhole id 2) and token (USDC 6dp, hub-side so LOCKING).
  *
  *   001 deploy BasejumpEmitter (UUPS proxy) on Ethereum
  *   002 set the Hydration landing @emitter

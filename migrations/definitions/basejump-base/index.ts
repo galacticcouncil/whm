@@ -5,30 +5,26 @@ import type { MigrationConfig } from "./types";
 /**
  * Basejump, Base -> Hydration direct corridor. Both ends in one migration.
  *
- * Two contracts, one per role: BasejumpEmitter on Base, BasejumpReceiver on Hydration.
- * Neither carries the other's entrypoints — the corridor is inbound-only, so a shared base
- * would have given each end four slots it never reads.
+ * Three contracts: BasejumpLanding and BasejumpReceiver on Hydration, BasejumpEmitter on Base. The
+ * landing is EURC's own, so its queue never waits behind the USDC corridor's.
  *
- * Supersedes two deployments, both left on chain and disarmed separately with
- * setLandingDest(0) — which reverts bridgeViaWormhole before any token is pulled:
- *   - the MRL stack (Base 0xf5b9334e…529b + Moonbeam proxy + XcmTransactor), committee-owned,
- *     one Safe call. Record: deployments/archive/basejump-base.json
- *   - the first direct NTT source (0x9c007310…c4d2), deployer-owned. Record:
- *     deployments/archive/basejump-base-ntt.json. Replaced rather than upgraded because
- *     dropping its unused tokenBridge slot would shift every slot after it.
+ *   001 deploy BasejumpLanding (UUPS proxy) on Hydration
+ *   002 map Base EURC to asset 44 @landing
+ *   003 set the EURC minimum payout @landing
+ *   004 deploy BasejumpEmitter (UUPS proxy) on Base, consistency 201
+ *   005 set the landing @emitter
+ *   006 set the EURC NttManager @emitter
+ *   007 set the EURC fee @emitter
+ *   008 deploy BasejumpReceiver (UUPS proxy) on Hydration
+ *   009 authorize the Base emitter @receiver
+ *   010 point the receiver at the landing
+ *   011 authorize the receiver @landing                    <- go-live switch
+ *   012 transfer landing ownership to the Hydration TC
+ *   013 transfer receiver ownership to the Hydration TC
+ *   014 transfer emitter ownership to the Base TC Safe
  *
- * Base steps (001-004) deploy FRESH. That keeps every wiring call on the deployer key,
- * removes all storage-layout risk, and reduces the Safe's involvement to the disarm plus
- * accepting ownership in step 009.
- *
- * Hydration steps (005-008) deploy the receiver and wire it to the emitter deployed in 001,
- * read straight from ctx.outputs — no env-copied address, so the two ends cannot diverge.
- *
- * REUSES the existing landing 0x70e9b12c…df976 — it already holds the EURC pool, is already
- * mapped EURC -> asset 44, and is already TC-owned. Nothing here deploys or configures it.
- * Because it is TC-owned, authorizing the receiver on it is a TC action, NOT a step here —
- * see docs/basejump/spec.md. That call is the go-live switch; until it lands the
- * corridor stays dark and this migration is safe to run in full.
+ * Every address is read from ctx.outputs, so the ends cannot diverge. Payouts queue until the
+ * landing holds EURC; the relayer pays them once it does.
  *
  * Inbound only, by code rather than by configuration: the emitter declares no receive path
  * and the receiver no send path. Hydration -> Base is out of scope.

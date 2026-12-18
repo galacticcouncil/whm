@@ -68,8 +68,11 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         return 0;
     }
 
-    function publishMessage(uint32, bytes memory, uint8) external payable returns (uint64 sequence) {
+    uint8 public lastConsistency;
+
+    function publishMessage(uint32, bytes memory, uint8 consistency) external payable returns (uint64 sequence) {
         if (failOnPublish) revert PublishReached();
+        lastConsistency = consistency;
         sequence = _nextSequence;
         _nextSequence++;
     }
@@ -99,7 +102,7 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         unroutedToken = new MockERC20();
         landing = BasejumpTestHelpers.addressToBytes32(landingAddr);
 
-        BasejumpEmitter impl = new BasejumpEmitter();
+        BasejumpEmitter impl = new BasejumpEmitter(200);
         // tokenBridge = 0x0 — the NTT path must never touch it. Any read would revert here.
         ERC1967Proxy proxy =
             new ERC1967Proxy(address(impl), abi.encodeCall(BasejumpEmitter.initialize, (address(this))));
@@ -221,5 +224,33 @@ contract BasejumpEmitterTest is Test, MockWormhole {
         _bridge(eurc, TRANSFER_AMOUNT, 0);
 
         assertEq(eurc.allowance(address(emitter), address(nttManager)), 0, "stale approval left");
+    }
+
+    // ─── Consistency level ──────────────────────────────────────────
+
+    function testPublishesAtConstructorLevel() public {
+        _bridge(eurc, TRANSFER_AMOUNT / 2, 0);
+        assertEq(lastConsistency, 200);
+
+        BasejumpEmitter safe = BasejumpEmitter(
+            address(
+                new ERC1967Proxy(
+                    address(new BasejumpEmitter(201)), abi.encodeCall(BasejumpEmitter.initialize, (address(this)))
+                )
+            )
+        );
+        safe.setLanding(landing);
+        safe.setNttManager(address(eurc), address(nttManager));
+        vm.startPrank(user);
+        eurc.approve(address(safe), TRANSFER_AMOUNT / 2);
+        safe.bridgeViaWormhole(address(eurc), TRANSFER_AMOUNT / 2, recipient, "");
+        vm.stopPrank();
+        assertEq(lastConsistency, 201);
+    }
+
+    function testConstructorRejectsOtherLevels(uint8 level) public {
+        vm.assume(level != 200 && level != 201);
+        vm.expectRevert(abi.encodeWithSelector(BasejumpEmitter.UnsupportedConsistencyLevel.selector, level));
+        new BasejumpEmitter(level);
     }
 }

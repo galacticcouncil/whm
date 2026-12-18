@@ -127,7 +127,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
         usdcHydration = new MockERC20();
 
         // Source deployment (Base). tokenBridge = 0x0 — the NTT path never reads it.
-        BasejumpEmitter sourceImpl = new BasejumpEmitter();
+        BasejumpEmitter sourceImpl = new BasejumpEmitter(200);
         basejumpBase = BasejumpEmitter(
             address(
                 new ERC1967Proxy(
@@ -419,7 +419,7 @@ contract BasejumpIntegrationTest is Test, MockWormhole {
     }
 
     function testLandingNotSet() public {
-        BasejumpEmitter impl = new BasejumpEmitter();
+        BasejumpEmitter impl = new BasejumpEmitter(200);
         BasejumpEmitter fresh = BasejumpEmitter(
             address(
                 new ERC1967Proxy(address(impl), abi.encodeCall(BasejumpEmitter.initialize, (address(this))))

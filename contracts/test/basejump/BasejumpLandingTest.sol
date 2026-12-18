@@ -344,6 +344,51 @@ contract BasejumpLandingTest is Test {
         basejumpLanding.transfer(address(sourceUsdc), 1_000e6, recipient, "");
     }
 
+    // ─── Minimum Payout ──────────────────────────────────────────────
+
+    function testSetMinPayout() public {
+        vm.expectEmit(true, false, false, true);
+        emit IBasejumpLanding.MinPayoutUpdated(address(usdc), 10_000);
+
+        basejumpLanding.setMinPayout(address(usdc), 10_000);
+        assertEq(basejumpLanding.minPayout(address(usdc)), 10_000);
+    }
+
+    function testSetMinPayoutRevertsUnauthorized() public {
+        vm.prank(stranger);
+        vm.expectRevert(IBasejumpLanding.NotOwner.selector);
+        basejumpLanding.setMinPayout(address(usdc), 10_000);
+    }
+
+    function testTransferBelowMinimumReverts() public {
+        basejumpLanding.setMinPayout(address(usdc), 10_000);
+
+        vm.prank(bridge);
+        vm.expectRevert(abi.encodeWithSelector(IBasejumpLanding.PayoutBelowMinimum.selector, 9_999, 10_000));
+        basejumpLanding.transfer(address(sourceUsdc), 9_999, recipient, "");
+    }
+
+    /// @dev An unfunded pool would queue it; the floor refuses it before the queue.
+    function testTransferBelowMinimumNeverQueues() public {
+        basejumpLanding.setMinPayout(address(usdc), 10_000);
+        basejumpLanding.withdraw(address(usdc), POOL_AMOUNT, makeAddr("dest"));
+
+        vm.prank(bridge);
+        vm.expectRevert(abi.encodeWithSelector(IBasejumpLanding.PayoutBelowMinimum.selector, 9_999, 10_000));
+        basejumpLanding.transfer(address(sourceUsdc), 9_999, recipient, "");
+        assertEq(basejumpLanding.pendingTail(), 0);
+    }
+
+    function testTransferAtMinimumPays() public {
+        basejumpLanding.setMinPayout(address(usdc), 10_000);
+
+        vm.expectEmit(true, true, true, true);
+        emit IBasejumpLanding.TransferExecuted(address(sourceUsdc), address(usdc), recipient, 10_000);
+
+        vm.prank(bridge);
+        basejumpLanding.transfer(address(sourceUsdc), 10_000, recipient, "");
+    }
+
     // ─── AccountId32 Recipient ────────────────────────────────────
 
     function testTransferWithAccountId32() public {
