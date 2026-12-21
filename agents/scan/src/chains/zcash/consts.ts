@@ -7,3 +7,6 @@ export const BLOCKCHAIR = "https://api.blockchair.com/zcash";
 
 /** Transactions Blockchair answers in one dashboard call. */
 export const BLOCKCHAIR_BATCH = 10;
+
+/** ZecBlock's Zcash API — the fallback when Blockchair fails or its free tier runs out, keyless. */
+export const ZECBLOCK = "https://api.zecblock.com/v1";
